@@ -1,0 +1,8 @@
+import os
+import tempfile
+from pathlib import Path
+
+# Isolate all tests from the user's real cookbook before importing the app.
+_test_data = tempfile.TemporaryDirectory(prefix="andaaz-test-")
+os.environ["ANDAAZ_DATA_DIR"] = _test_data.name
+os.environ["ANDAAZ_MAX_UPLOAD_MB"] = "1"
