@@ -156,7 +156,7 @@ Follow the optional media setup in the Windows or macOS section above. Select **
 ```
 Browser (HTML / CSS / Vanilla JS)
   -> FastAPI upload + processing + cookbook REST routes
-      -> LocalStorage (recordings on disk)
+      -> LocalStorage (default) or private S3Storage
       -> SQLite via SQLAlchemy (recordings, status, recipes)
       -> Background task
          -> FFmpeg (optional video audio extraction)
@@ -171,7 +171,7 @@ backend/
   main.py, config.py, database.py, models.py, schemas.py
   api/             Upload, status and recipe REST routes
   services/        Media, storage, pipeline and PDF services
-  providers/       Abstract provider interfaces and local implementations
+  providers/       Local and optional private S3 providers
   utils/           File signature validation
 frontend/          Responsive single-page interface
 tests/             pytest API tests and offline smoke checks
@@ -199,7 +199,7 @@ The background job records actual stages in SQLite. A restarted server marks int
 
 ## Storage, safety and configuration
 
-The default `data/` directory contains `cookbook.db`, original recordings, and per-recording sampled frame/audio files. Back it up to preserve your archive. Deleting a recipe deletes its database recipe, but intentionally retains its original recording and processing files. To remove everything, stop the server and remove the data directory after backing up anything you want to keep.
+The default `data/` directory contains `cookbook.db`, original recordings, and per-recording sampled frame/audio files. Back it up to preserve your archive. Deleting a recipe deletes its database recipe, but intentionally retains its original recording and processing files. Back up SQLite and local processing outputs separately from S3. Removing the local directory does not delete remote objects.
 
 Filename extensions, basic media signatures and size limits are checked. File storage uses generated names and path boundary checks. Signatures do not prove the entire file is valid; actual media decoding depends on optional providers. Uploaded files are never executed. This application is intended for trusted local use only: it has **no authentication, rate limiting, encryption at rest, or production job isolation**. Do not expose it to the internet without implementing access controls, request limits and deployment security. The framework may spool multipart uploads before the application's size check.
 
@@ -213,18 +213,56 @@ python tests/offline_checks.py
 node --check frontend/app.js
 ```
 
-The API tests create isolated temporary SQLite storage. They cover startup, upload validation and limits, audio processing, video routing, optional-dependency failures and retry, recipe editing, deletion, saving, PDF response and invalid requests. Video routing is tested with a fixture header and mocked frame extraction; physical video decoding and real model transcription require installed optional dependencies and suitable actual recordings.
+The API tests use isolated SQLite storage. Install the optional media dependencies and FFmpeg on PATH for real generated video tests. The S3 suite uses Moto and needs no AWS account.
+
+## Optional private S3 storage
+
+Local storage is the default. Choosing S3 changes where uploads go for **both** demo and local transcription. Demo uses sample speech but still stores the selected file. Use only recordings you have permission to upload.
+
+1. Install the runtime package with `python -m pip install -r requirements-s3.txt`. For offline tests install `python -m pip install -r requirements-s3-test.txt` and run `python -m pytest tests/test_s3.py -q`. Without Moto the S3 suite skips. Ordinary tests force local storage.
+2. Use an existing private general purpose bucket in its actual region. Keep all four Block Public Access settings enabled, Object Ownership set to Bucket owner enforced (ACLs disabled), and SSE-S3 encryption. Require TLS in the bucket policy. This provider requests AES256 on each PUT. A policy requiring a customer-managed KMS key is incompatible.
+3. Use the boto3 credential chain, preferably a workload IAM role or a temporary local AWS profile. Never put keys in this repository. For an IAM Identity Center profile, sign in with `aws sso login --profile YOUR_PROFILE` first.
+4. Grant only object access. Replace YOUR_BUCKET in this IAM identity policy. The app does not list buckets or change bucket settings.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::YOUR_BUCKET/andaaz/recordings/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::YOUR_BUCKET/andaaz/processing/*"
+    }
+  ]
+}
+```
+
+5. Set process variables before starting the server. In PowerShell with the virtual environment activated, replace the example values. Omit AWS_PROFILE for a workload role.
+
+```powershell
+$env:ANDAAZ_STORAGE = "s3"
+$env:AWS_REGION = "YOUR_REGION"
+$env:AWS_S3_BUCKET = "YOUR_BUCKET"
+$env:AWS_PROFILE = "YOUR_PROFILE"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Upload a short authorized video in local transcription mode. Check the result and inspect the bucket through a separate authorized operator account. Expect `andaaz/recordings/<uuid>.<ext>` plus `andaaz/processing/<recording_id>/audio.wav` and `frame-*.jpg` when produced. The server uses authenticated GetObject into a temporary directory removed after processing. No raw media route, public URL or browser AWS credentials are exposed. Keep this single-user app on localhost.
+
+SQLite retains the S3 reference and recipe data. Local output files are retained as before. Set `ANDAAZ_STORAGE=local` and restart to return to local uploads. Legacy local recordings remain readable in S3 mode. To reprocess an S3 recording, enable its original bucket. Switching modes does not migrate data.
+
+A database failure triggers best-effort original object deletion. An artifact upload failure marks processing retryable. Retries reuse output keys. Interrupted uploads or database failures can leave orphaned objects and versioned buckets retain prior versions. Recipe deletion intentionally retains media. Plan retention for originals, derived objects and noncurrent versions. Budget for stored bytes, PUTs (up to 120 frames plus WAV and original), GETs and possible transfer charges. See [S3 pricing](https://aws.amazon.com/s3/pricing/), [bucket security](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html) and [SDK credentials](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html).
 
 ## Future AWS integration
 
-- Implement an S3 storage adapter (extend StorageProvider; adapt processing to materialize remote objects).
 - Implement Amazon Transcribe as a Transcriber with timestamped segments.
 - Replace the conservative local review provider with a Bedrock-backed RecipeProvider that cites transcript/frame evidence, validates the structured response and marks uncertain quantities.
 - Implement Strands Agents orchestration for the worker pipeline. The included BedrockStrandsAdapter explicitly raises until configured.
 - Use IAM roles or the AWS SDK's credential chain, not hardcoded keys.
 
-AWS integration is **not implemented or tested**. No deployment or public URL is included.
-
-## Verification status
-
-The macOS setup was exercised with the FastAPI server, FFmpeg and Faster-Whisper, including actual video transcription and English translation. The latest local suite passed 13 tests. Windows instructions follow the Python virtual environment and FFmpeg installation workflows, but were not executed on a Windows device. Run the tests after installation on your own machine.
+Only S3 storage is implemented. Tests use mocked S3. Live permissions and billing depend on your AWS environment. No deployment or public URL is included.

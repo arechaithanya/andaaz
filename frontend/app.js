@@ -71,7 +71,7 @@ function initUpload(version){
     }catch(e){error.textContent=e.message;button.disabled=false;button.textContent="Start processing →";}
   };
 }
-const stages=["Uploading recording","Extracting audio","Transcribing speech","Analyzing cooking observations","Identifying ingredients","Structuring recipe","Preparing final recipe"];
+const stages=["Uploading recording","Sampling video frames","Extracting audio","Transcribing speech","Reviewing available media","Structuring recipe","Preparing final recipe"];
 async function poll(id,mode,version){
   const url="/api/status/"+encodeURIComponent(id);
   const retry=async selected=>{
@@ -88,7 +88,13 @@ async function poll(id,mode,version){
       const s=await api(url);if(version!==routeVersion)return;
       $("#process-note").textContent=s.mode==="local"?"Local transcription and manual review; stages reflect actual pipeline execution.":"Demo processing: the result will be a labeled sample, not actual recipe analysis.";
       $("#progress").value=s.state==="complete"?7:Math.max(1,s.stage-1);
-      const labels=stages.map((name,i)=>i===1&&s.mode==="demo"?"Audio extraction skipped in demo":i===2&&s.mode==="demo"?"Loading sample transcript":i===3?"Sampling video frames (if available)":i===4?(s.mode==="demo"?"Loading sample ingredients":"Ingredient identification requires manual review"):name);
+      const labels=stages.slice();
+      if(s.kind==="audio") labels[1]="Audio input (no frames)";
+      else if(s.stage>2) labels[1]=s.frame_count+" video frames sampled";
+      if(s.mode==="demo"){
+        labels[2]="Audio extraction skipped in demo";
+        labels[3]="Loading sample transcript";
+      }else if(s.kind==="audio") labels[2]="Using original audio";
       $("#stage-list").innerHTML=labels.map((name,i)=>'<li class="'+(s.state==="complete"||i+1<s.stage?"done":i+1===s.stage?"current":"")+'"><span>'+(s.state==="complete"||i+1<s.stage?"✓":i+1)+'</span>'+esc(name)+(i+1===s.stage&&s.state==="processing"?" · in progress":"")+'</li>').join("");
       if(s.state==="complete"){location.hash="recipe/"+s.recipe_id;return;}
       if(s.state==="error"||s.state==="deleted"||(s.state==="uploaded"&&++uploads>3)){ $("#process-error").textContent=s.error||"Processing has not started or this recipe was deleted.";$("#retry-actions").hidden=false;return;}
@@ -105,7 +111,7 @@ async function cookbook(version){
     const filtered=list.filter(r=>(!cat||r.category===cat)&&[r.recipe_name,...r.ingredients.map(i=>i.name)].join(" ").toLowerCase().includes(q));
     $("#recipe-list").innerHTML=filtered.length?filtered.map(r=>'<article class="recipe-card"><a href="#recipe/'+esc(r.id)+'"><div class="card-art" aria-hidden="true">✳</div></a><div class="card-body"><span class="badge">'+esc(r.category)+(r.mode==="demo"?" · Demo":"")+'</span><h3><a href="#recipe/'+esc(r.id)+'">'+esc(r.recipe_name)+'</a></h3><p class="meta">'+esc(new Date(r.created_at).toLocaleDateString())+'</p><div class="card-actions"><a class="button secondary small" href="#recipe/'+esc(r.id)+'">Open recipe →</a><button class="text-btn" data-delete="'+esc(r.id)+'">Delete</button></div></div></article>').join(""):'<div class="empty"><h3>'+ (list.length?"No matching recipes":"Your cookbook is waiting.")+'</h3><p>'+(list.length?"Try another search or category.":"Preserve a recording to start your family collection.")+'</p>'+(!list.length?'<a class="button primary" href="#upload">Preserve a recipe</a>':'')+'</div>';
     document.querySelectorAll("[data-delete]").forEach(button=>button.onclick=async()=>{
-      if(!confirm("Delete this recipe from your cookbook? The original recording remains stored locally."))return;
+      if(!confirm("Delete this recipe from your cookbook? The original recording remains in storage."))return;
       try{await api("/api/recipes/"+button.dataset.delete,{method:"DELETE"});list.splice(list.findIndex(r=>r.id===button.dataset.delete),1);render();toast("Recipe deleted.");}catch(e){toast(e.message);}
     });
   };

@@ -1,14 +1,17 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from .database import initialize
+from .database import engine, initialize
 from .config import ROOT, MAX_BYTES
 from .api import upload, processing, recipes
 
 @asynccontextmanager
 async def lifespan(app):
     initialize()
-    yield
+    try:
+        yield
+    finally:
+        engine.dispose()
 
 app = FastAPI(title="Andaaz Se", lifespan=lifespan)
 app.include_router(upload.router)

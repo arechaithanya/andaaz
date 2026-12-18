@@ -10,7 +10,7 @@ router = APIRouter(prefix="/api")
 @router.post("/process/{recording_id}", status_code=202)
 def start(recording_id: str, request: ProcessRequest, tasks: BackgroundTasks):
     with Session.begin() as db:
-        result = db.execute(update(Recording).where(Recording.id == recording_id, Recording.state.in_(["uploaded", "error"])).values(state="processing", stage=1, error=None, mode=request.mode))
+        result = db.execute(update(Recording).where(Recording.id == recording_id, Recording.state.in_(["uploaded", "error"])).values(state="processing", stage=1, error=None, mode=request.mode, frames=[], transcript={}))
         if not result.rowcount:
             if not db.get(Recording, recording_id):
                 raise HTTPException(404, "Recording not found.")
@@ -24,4 +24,8 @@ def status(recording_id: str):
         rec = db.get(Recording, recording_id)
         if not rec:
             raise HTTPException(404, "Recording not found.")
-        return {"state": rec.state, "stage": rec.stage, "error": rec.error, "recipe_id": rec.recipe_id, "mode": rec.mode}
+        return {
+            "state": rec.state, "stage": rec.stage, "error": rec.error,
+            "recipe_id": rec.recipe_id, "mode": rec.mode, "kind": rec.kind,
+            "frame_count": len(rec.frames), "warnings": rec.transcript.get("warnings", []),
+        }
