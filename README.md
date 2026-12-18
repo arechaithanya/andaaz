@@ -1,4 +1,4 @@
-# Andaaz Se — Every recipe has a story. Let's preserve it.
+# Andaaz Se 
 
 A local-first family recipe archive, built with HTML/CSS/vanilla JavaScript, Python FastAPI, SQLAlchemy/SQLite and ReportLab. Upload family cooking recordings, review a structured recipe, edit uncertain details, save it to your cookbook and export PDFs.
 
