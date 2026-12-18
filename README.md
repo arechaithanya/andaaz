@@ -2,22 +2,138 @@
 
 A local-first family recipe archive, built with HTML/CSS/vanilla JavaScript, Python FastAPI, SQLAlchemy/SQLite and ReportLab. Upload family cooking recordings, review a structured recipe, edit uncertain details, save it to your cookbook and export PDFs.
 
-## Run locally (MacBook / macOS)
+## 1. Setup on Windows (Windows 10/11)
 
-Python **3.12** is recommended for optional speech and video dependencies.
+Use **PowerShell** for the following commands. Python **3.12 (64-bit)** is recommended. The basic demo runs without AWS, FFmpeg or any AI model.
+
+### Step 1 — Install prerequisites
+
+- Install [Python 3.12](https://www.python.org/downloads/) (enable the Python launcher/PATH option during installation).
+- Install [Git for Windows](https://git-scm.com/download/win).
+- Open a new PowerShell window and confirm:
+
+```powershell
+py -3.12 --version
+git --version
+```
+
+### Step 2 — Clone the repository
+
+```powershell
+git clone https://github.com/arechaithanya/andaaz.git
+cd andaaz
+```
+
+If you already downloaded or cloned the project, open PowerShell in that folder instead. Confirm `requirements.txt`, `backend/` and `frontend/` are present.
+
+### Step 3 — Create the virtual environment and install dependencies
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+The commands use the virtual environment's Python directly, so activation is not required. If desired, activate using `.\.venv\Scripts\Activate.ps1`. If PowerShell blocks activation, use the direct Python commands instead of changing your execution policy.
+
+Only copy `.env.example` to `.env` the first time; preserve an existing configuration.
+
+### Step 4 — Start the local application
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000** in your browser. API documentation: **http://127.0.0.1:8000/docs**.
+
+Keep the PowerShell window running. Press **Ctrl+C** to stop the server.
+
+### Step 5 — Optional: enable real speech and video processing
+
+For actual recording transcription and English translation, install the media dependencies:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-media.txt
+```
+
+Install FFmpeg using Windows Package Manager if it is available:
+
+```powershell
+winget search ffmpeg
+winget install --id Gyan.FFmpeg --exact
+```
+
+Alternatively, use a Windows build linked from the [official FFmpeg download page](https://ffmpeg.org/download.html) and add its `bin` directory to PATH as instructed by the provider. Close and reopen PowerShell after installation, return to the project folder and verify:
+
+```powershell
+ffmpeg -version
+.\.venv\Scripts\python.exe -c "import faster_whisper, cv2; print('Media dependencies ready')"
+```
+
+Restart Uvicorn with the Step 4 command, upload a recording and choose **Local speech transcription — manual recipe review**.
+
+## 2. Setup on macOS (including Apple Silicon)
+
+### Step 1 — Install prerequisites
+
+Install [Homebrew](https://brew.sh/) if needed, then:
 
 ```bash
-cd andaaz-se
+brew install python@3.12 git
+python3.12 --version
+git --version
+```
+
+### Step 2 — Clone the repository
+
+```bash
+git clone https://github.com/arechaithanya/andaaz.git
+cd andaaz
+```
+
+### Step 3 — Create the virtual environment and install dependencies
+
+```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
+cp -n .env.example .env
+```
+
+### Step 4 — Start the local application
+
+```bash
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000**. Interactive API docs: **http://127.0.0.1:8000/docs**.
+Open **http://127.0.0.1:8000**. API documentation: **http://127.0.0.1:8000/docs**. Keep the terminal running; press **Ctrl+C** to stop the server.
 
-If Python 3.12 is unavailable, install it first or use another compatible Python 3.10–3.13 installation. Demo mode needs no AWS account, FFmpeg, OpenCV or Whisper. Internet access is required for the initial package installation.
+### Step 5 — Optional: enable real speech and video processing
+
+```bash
+source .venv/bin/activate
+python -m pip install -r requirements-media.txt
+brew install ffmpeg
+ffmpeg -version
+python -c "import faster_whisper, cv2; print('Media dependencies ready')"
+```
+
+Restart Uvicorn with the Step 4 command. Select **Local speech transcription — manual recipe review** when uploading your recording.
+
+## Setup troubleshooting (Windows and macOS)
+
+| Problem | Solution |
+|---|---|
+| Python or pip not found | Install Python 3.12, reopen the terminal, and use the virtual environment's Python with `-m pip`. |
+| requirements.txt not found | Change into the cloned `andaaz` folder before running installation commands. |
+| No module named uvicorn | Install `requirements.txt` using the same Python executable used to launch Uvicorn. |
+| Faster-Whisper unavailable | Activate the correct environment or use its Python directly, install `requirements-media.txt`, and restart the server. |
+| FFmpeg unavailable | Install FFmpeg, ensure `ffmpeg -version` works, and restart the terminal/server. |
+| Port 8000 already in use | Stop the previous Uvicorn process with Ctrl+C or start the server with `--port 8001` and open `http://127.0.0.1:8001`. |
+| First transcription is slow | Allow the speech-model download to finish. Long recordings and English translation can take several minutes on CPU. |
+| Processing interrupted | Keep the server running, check the error message, and retry when the previous job has failed. |
+
+Internet access is needed for the first dependency installation and initial speech-model download. No AWS account is required. Windows media wheels and FFmpeg depend on your CPU architecture; 64-bit Windows/x86-64 is the intended setup.
 
 ## Demo walkthrough
 
@@ -31,13 +147,7 @@ The cookbook initially contains no saved recipes.
 
 ## Real transcription (optional)
 
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements-media.txt
-brew install ffmpeg
-```
-
-Restart Uvicorn. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. English is displayed first; the original is retained in a collapsible section. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV samples representative frames at the configured interval (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
+Follow the optional media setup in the Windows or macOS section above. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. English is displayed first; the original is retained in a collapsible section. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV samples representative frames at the configured interval (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
 
 **Scope:** local transcription does not semantically extract ingredients or instructions. It produces an editable, empty recipe draft alongside the transcript instead of inventing facts. Video observations report sampling/decoding status, not semantic cooking observations; no visual model has been configured. Demo audio extraction is intentionally skipped. PDF output uses ReportLab built-in fonts; complex Telugu/Hindi scripts may not render correctly in PDFs, although the web app stores Unicode text.
 
@@ -117,4 +227,4 @@ AWS integration is **not implemented or tested**. No deployment or public URL is
 
 ## Verification status
 
-Python compilation, JavaScript syntax and offline smoke checks were run during implementation. Installation from PyPI was blocked by network/DNS restrictions in the development environment; the FastAPI server and dependency-based pytest suite could not run there. Run the installation and API tests above on a network-enabled machine before relying on the application.
+The macOS setup was exercised with the FastAPI server, FFmpeg and Faster-Whisper, including actual video transcription and English translation. The latest local suite passed 13 tests. Windows instructions follow the Python virtual environment and FFmpeg installation workflows, but were not executed on a Windows device. Run the tests after installation on your own machine.
