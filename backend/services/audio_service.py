@@ -7,7 +7,16 @@ def audio_source(path, kind, directory, mode):
     if not shutil.which("ffmpeg"):
         raise RuntimeError("Video audio extraction requires FFmpeg. Install it or use demo mode.")
     target = directory / "audio.wav"
-    result = subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000", str(target)], capture_output=True, timeout=600)
-    if result.returncode:
-        raise RuntimeError("Could not extract an audio track. Check that the video contains speech.")
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(path),
+             "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", str(target)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+        )
+        if result.returncode or target.stat().st_size == 0:
+            raise RuntimeError("No usable audio track. The video may be silent or damaged.")
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Audio extraction timed out. Try a shorter video.") from exc
+    except OSError as exc:
+        raise RuntimeError("Audio extraction failed. Check FFmpeg and available disk space.") from exc
     return target

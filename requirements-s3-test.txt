@@ -1,0 +1,2 @@
+-r requirements-s3.txt
+moto[s3]>=5,<6

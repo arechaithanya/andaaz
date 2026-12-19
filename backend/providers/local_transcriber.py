@@ -1,28 +1,59 @@
+from itertools import chain
+
 from .base import Transcriber
 from ..config import WHISPER_MODEL
 
-def decode_for_whisper(path):
-    """Decode to mono 16 kHz float32 without relying on Whisper's PyAV API."""
-    import av
-    import numpy as np
+SAMPLE_RATE = 16000
+CHUNK_SECONDS = 300
 
-    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
-    chunks = []
+
+def audio_chunks(path):
+    """Yield bounded mono float32 windows and their offsets in seconds."""
+    try:
+        import av
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError("Install requirements-media.txt for audio decoding.") from exc
+
+    resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    size = CHUNK_SECONDS * SAMPLE_RATE
+    buffer = np.empty(size, dtype=np.float32)
+    used = offset = 0
     try:
         with av.open(str(path), mode="r") as container:
             if not container.streams.audio:
                 raise RuntimeError("The recording has no audio track.")
-            for frame in container.decode(audio=0):
-                frame.pts = None
+            for frame in chain(container.decode(audio=0), [None]):
+                if frame is not None:
+                    frame.pts = None
                 for output in resampler.resample(frame):
-                    chunks.append(output.to_ndarray().reshape(-1))
-            for output in resampler.resample(None):
-                chunks.append(output.to_ndarray().reshape(-1))
-    except (av.error.FFmpegError, ValueError) as exc:
-        raise RuntimeError("Could not decode the audio. Try a valid WAV, MP3 or MP4 recording.") from exc
-    if not chunks:
+                    samples = output.to_ndarray().reshape(-1)
+                    while len(samples):
+                        n = min(size - used, len(samples))
+                        buffer[used:used+n] = samples[:n]
+                        samples = samples[n:]
+                        used += n
+                        if used == size:
+                            yield offset, buffer / 32768.0
+                            offset += CHUNK_SECONDS
+                            used = 0
+    except (av.error.FFmpegError, ValueError, OSError) as exc:
+        raise RuntimeError("Could not decode audio. Check for corruption or convert to WAV.") from exc
+    if used:
+        yield offset, buffer[:used] / 32768.0
+    elif not offset:
         raise RuntimeError("The audio track is empty.")
-    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
+def decode_for_whisper(path):
+    import numpy as np
+    return np.concatenate([audio for _, audio in audio_chunks(path)])
+
+
+def timed_segments(segments, offset):
+    return [{"start": round(s.start + offset, 2), "end": round(s.end + offset, 2),
+             "text": s.text.strip()} for s in segments if s.text.strip()]
+
 
 class LocalTranscriber(Transcriber):
     def _load_model(self):
@@ -37,37 +68,62 @@ class LocalTranscriber(Transcriber):
         return model
 
     def translate_english(self, path, language, model=None, audio=None):
-        """Translate speech directly into English, preserving its own timestamps."""
+        """Translate speech directly into English with recording-relative timestamps."""
         if model is None:
             model = self._load_model()
-        if audio is None:
-            audio = decode_for_whisper(path)
-        try:
-            segments, _ = model.transcribe(audio, language=None if language == "auto" else language, task="translate", vad_filter=True, beam_size=5)
-            items = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segments if s.text.strip()]
-        except Exception as exc:
-            raise RuntimeError(f"English translation failed ({type(exc).__name__}).") from exc
+        items = []
+        windows = audio_chunks(path) if audio is None else [(0, audio)]
+        for offset, samples in windows:
+            try:
+                segments, _ = model.transcribe(samples, language=None if language == "auto" else language,
+                                               task="translate", vad_filter=True, beam_size=5)
+                items.extend(timed_segments(segments, offset))
+            except Exception as exc:
+                raise RuntimeError(f"English translation failed ({type(exc).__name__}).") from exc
         if not items:
             raise RuntimeError("No English speech translation was produced.")
         return {"english_transcript": " ".join(s["text"] for s in items), "english_segments": items}
 
-    def transcribe(self, path, language):
-        model = self._load_model()
-        audio = decode_for_whisper(path)
+    @staticmethod
+    def _windows(path, warnings):
         try:
-            segments, info = model.transcribe(audio, language=None if language == "auto" else language, vad_filter=True)
-            items = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segments]
-        except Exception as exc:
-            raise RuntimeError(f"Speech transcription failed ({type(exc).__name__}). Retry with a clearer recording.") from exc
-        if not items:
-            raise RuntimeError("No speech was detected. Try a clearer recording or demo mode.")
-        text = " ".join(s["text"] for s in items)
-        result = {"text": text, "language": info.language, "segments": items, "demo": False}
-        if info.language == "en":
-            result.update(english_transcript=text, english_segments=items)
-        else:
+            yield from audio_chunks(path)
+        except RuntimeError as exc:
+            warnings.append(f"{exc} Decoding stopped before the end of the recording.")
+
+    def transcribe(self, path, language):
+        model = None
+        original, english, warnings = [], [], []
+        detected = None if language == "auto" else language
+        for offset, audio in self._windows(path, warnings):
+            if model is None:
+                model = self._load_model()
             try:
-                result.update(self.translate_english(path, info.language, model=model, audio=audio))
+                segments, info = model.transcribe(audio, language=detected, vad_filter=True)
+                items = timed_segments(segments, offset)
+            except Exception as exc:
+                warnings.append(f"Speech transcription failed at {offset}s ({type(exc).__name__}).")
+                continue
+            if not items:
+                continue
+            detected = detected or info.language
+            original.extend(items)
+            if detected == "en":
+                english.extend(items)
+                continue
+            try:
+                translated = self.translate_english(path, detected, model=model, audio=audio)
             except RuntimeError:
-                result.update(english_transcript="", english_segments=[])
-        return result
+                warnings.append(f"English translation unavailable for the section starting at {offset}s.")
+                continue
+            for segment in translated["english_segments"]:
+                for key in ("start", "end"):
+                    segment[key] = round(segment[key] + offset, 2)
+                english.append(segment)
+        if not original:
+            raise RuntimeError(warnings[0] if warnings else "No speech was detected. Try a clearer recording or demo mode.")
+        return {
+            "text": " ".join(s["text"] for s in original), "language": detected,
+            "segments": original, "demo": False, "warnings": warnings,
+            "english_transcript": " ".join(s["text"] for s in english), "english_segments": english,
+        }
