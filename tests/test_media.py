@@ -151,3 +151,26 @@ def test_oversized_frame_is_skipped(monkeypatch):
     monkeypatch.setattr(cv2, "VideoCapture", lambda path: capture)
     frames, notes = pipeline.extract_frames("huge.mp4", None)
     assert not frames and "resolution" in notes[0]
+
+
+def test_hindi_frame_review_and_pdf(client, tmp_path, monkeypatch):
+    text = "थोड़ा सा घी डालें।"
+    monkeypatch.setattr(local.LocalTranscriber, "transcribe", lambda *args: {
+        "language": "hi", "text": text, "segments": [dict(start=1, end=2, text=text)]})
+    recipe = process(client, video(tmp_path))
+    url = "/api/recipes/" + recipe["id"]
+    moment = recipe["recording"]["guide"][0]
+    assert moment["quote"] == text
+    assert [p["label"] for p in moment["photos"]] == ["Before", "During"]
+    for photo in moment["photos"]:
+        response = client.get(f"{url}/frames/{photo['index']}")
+        assert response.content.startswith(b"\xff\xd8")
+    assert client.get(url + "/frames/-1").status_code == 404
+    assert client.get(url + "/frames/200").status_code == 404
+    assert client.get(url + "/pdf").content.startswith(b"%PDF")
+    edit = dict(recipe_name="Halwa", corrections=["घी डालें।"],
+                visual_evidence=[dict(seconds=1, visible="pinching")])
+    updated = client.put(url, json=edit).json()
+    assert not updated["visual_evidence"]
+    assert updated["recording"]["guide"][0]["quote"] == "घी डालें।"
+    assert updated["segments"][0]["text"] == text

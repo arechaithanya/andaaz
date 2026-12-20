@@ -256,3 +256,12 @@ input,textarea,select{font-size:16px}
 .card-art .painting{width:98px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.cooking-guide article {border-top:1px solid #ddcbb9;padding:1rem 0}
+.cooking-guide blockquote {margin:.6rem 0 1rem;font-size:1.2rem;line-height:1.55}
+.cooking-guide article p {margin:.45rem 0;line-height:1.5}
+.cooking-guide summary {cursor:pointer;font-weight:600;padding:.7rem 0}
+.cue-photos {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:.7rem}
+.cue-photos figure {margin:0}
+.cue-photos img {display:block;width:100%;max-height:320px;object-fit:contain;background:#30251e;border-radius:10px}
+.cue-photos figcaption {font-size:.85rem;padding:.4rem 0;color:#78442c}

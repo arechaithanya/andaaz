@@ -22,6 +22,8 @@ class RecipeContent(BaseModel):
     step_evidence: dict[str, list[int]] = Field(default_factory=dict)
     instructions: list[str] = Field(default_factory=list, max_length=200)
     tips: list[str] = Field(default_factory=list)
+    captions: list[dict] = Field(default_factory=list)
+    visual_evidence: list[dict] = Field(default_factory=list)
     observations: list[str] = Field(default_factory=list)
     variations: list[str] = Field(default_factory=list)
     uncertainties: list[str] = Field(default_factory=list)

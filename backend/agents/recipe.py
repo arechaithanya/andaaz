@@ -5,6 +5,8 @@ from .chunks import batches, size, LIMIT, fragments
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
+from ..services import hindi
+from ..services.cooking_guide import phrases
 from ..services.recipe_quality import DOUBT, DURATION, MEASURE, duration, ingredient, source_issue, validate_recipe
 from ..services.speech_quality import AI_REVIEW_NOTE, cooking_cue, repeated
 
@@ -21,7 +23,8 @@ class Analysis(Contract):
 class Observation(Contract):
     frame: int
     visible: Literal["stirring", "chopping", "pouring", "bubbling", "steam",
-                     "kneading", "peeling", "mixing", "slicing", "browning"]
+                     "kneading", "peeling", "mixing", "slicing", "browning", "pinching", "handful",
+                     "spoonful", "glossy", "thick", "reduced"]
 
 
 class Vision(Contract):
@@ -43,17 +46,29 @@ class MergedDraft(Contract):
     timing: list[int]
 
 
-def sample(frames, directory):
+def sample(frames, directory, focus=(), limit=8, max_side=768):
     import cv2
 
     seen = set()
-    for i in range(min(8, len(frames))):
-        index = round(i * (len(frames) - 1) / 7) if len(frames) > 8 else i
+    # Reserve two slots for context outside the highlighted speech.
+    indices = []
+    for target in focus:
+        index = min(range(len(frames)), key=lambda i: abs(frames[i]["seconds"] - target))
+        if index not in indices and abs(frames[index]["seconds"] - target) <= 1:
+            indices.append(index)
+        if len(indices) >= max(1, limit - 2):
+            break
+    count = min(limit, len(frames))
+    for i in range(count):
+        index = round(i * (len(frames) - 1) / max(1, count - 1))
+        if index not in indices and len(indices) < count:
+            indices.append(index)
+    for index in sorted(indices):
         frame = frames[index]
         image = cv2.imread(str(directory / frame["filename"]))
         if image is None:
             continue
-        scale = 768 / max(image.shape[:2])
+        scale = max_side / max(image.shape[:2])
         if scale < 1:
             image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -91,13 +106,19 @@ class Workflow:
             if any(s.get("review") or s.get("issue") for s in segments):
                 self.notes.append("Verify tentative transcription before analysis.")
                 return
-            segments = [{"text": recipe.original_transcript}]
+            groups = list(phrases(recipe)) if self._is_hindi() else []
+            segments = [dict(p, text=p["quote"]) for p in groups] or [{"text": recipe.original_transcript}]
         withheld = []
-        extra_id = len(segments)
-        for i, s in enumerate(segments):
+        extra_id = max(len(segments), len(recipe.segments))
+        for position, s in enumerate(segments):
+            i = s.get("source", position) if recipe.mode == "aws" else position
             text = s["text"].strip()
-            if (not text or s.get("review") or s.get("issue") or DOUBT.search(text)
-                    or repeated(text) or source_issue(recipe, i, text)):
+            problem = source_issue(recipe, i, text)
+            low_audio = (self._is_hindi() and problem == hindi.LOW_AUDIO
+                         and s.get("issue") == hindi.LOW_AUDIO)
+            if (not text or s.get("review") or DOUBT.search(text) or repeated(text)
+                    or ((problem or s.get("issue")) and not low_audio)
+                    or (self._is_hindi() and hindi.NEGATIVE.search(text))):
                 withheld.append(i)
                 continue
             if recipe.language.startswith("te") and not cooking_cue(text):
@@ -149,15 +170,20 @@ class Workflow:
     def visual(self):
         try:
             times, images = zip(*self.frames)
-            response = self.client.ask("Identify only visible actions by zero-based frame index.",
+            response = self.client.ask("Identify visible cooking actions, hand measurements and food appearance "
+                                       "by zero-based frame index. Use pinching, handful or spoonful only "
+                                       "when clearly visible. Compare frames for browning and reduction. "
+                                       "Never infer ingredients, amounts or doneness.",
                                        {"seconds": times}, Vision, images)
             for observation in response.observations:
                 if not 0 <= observation.frame < len(times):
                     raise ValueError("Invalid frame")
+                self.recipe.visual_evidence.append(dict(seconds=times[observation.frame], visible=observation.visible))
                 self.visible.append(f"Visual only at {times[observation.frame]}s "
                                     f"(unconfirmed): {observation.visible}")
         except Exception:
             self.visible.clear()
+            self.recipe.visual_evidence.clear()
             self.notes.append("Visual analysis unavailable. Review frames manually.")
 
     def extract(self):
@@ -192,11 +218,27 @@ class Workflow:
                             self.accepted.append((field, i, line["text"]))
         validate_recipe(recipe)
 
+    def _is_hindi(self):
+        return self.recipe.language.split("-")[0] == "hi"
+
     def supported(self, field, line, index):
         recipe = self.recipe
         text = line["text"]
-        if "parent" in line or recipe.transcript_quality == "Poor transcription" or DOUBT.search(text):
+        if "parent" in line or DOUBT.search(text):
             return False
+        if recipe.transcript_quality == "Poor transcription":
+            if not (self._is_hindi() and source_issue(recipe, index, text) == hindi.LOW_AUDIO):
+                return False
+        if self._is_hindi():
+            # The local parser already extracted source-backed names and quantities.
+            # Model IDs alone cannot establish a new ingredient.
+            if field == "ingredients":
+                return any(index in item.evidence_ids for item in recipe.ingredients)
+            if field in ("instructions", "preparation"):
+                if recipe.mode == "aws" and line.get("start") is None:
+                    return False
+                return len(text) <= 300 and not hindi.NEGATIVE.search(text)
+            return field == "timing" and bool(DURATION.search(text))
         if field == "ingredients":
             source = "Transcript" if line.get("start") is None else f"Transcript {line['start']}s"
             if any(item.name.casefold() in text.casefold() and index in item.evidence_ids
@@ -245,7 +287,11 @@ class Workflow:
             start = self.lines[i]["start"]
             label = f"{start}s" if start is not None else f"passage {i + 1}"
             steps = recipe.instructions if field == "instructions" else recipe.preparation_steps
-            if not steps and len(self.accepted) == 1:
+            # Keep Hindi step quotes tentative.
+            if self._is_hindi():
+                if len(steps) < 200 and text.rstrip(".!।") not in steps and text not in steps:
+                    steps.append(text)
+            elif not steps and len(self.accepted) == 1:
                 steps.append(text)
             else:
                 # Don't guess where a candidate belongs among existing steps.

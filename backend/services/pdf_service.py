@@ -12,11 +12,15 @@ def recipe_pdf(r):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     font = Path("C:/Windows/Fonts/NIRMALA.TTF")
-    if font.is_file() and any("\u0c00" <= c <= "\u0c7f" for c in str(r)):
-        if "Nirmala" not in pdfmetrics.getRegisteredFontNames():
-            pdfmetrics.registerFont(TTFont("Nirmala", str(font)))
+    if r.get("language", "").startswith("hi") and not font.is_file():
+        font = next((p for p in (Path("/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc"),
+                                 Path("/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"))
+                     if p.is_file()), font)
+    if font.is_file() and any("\u0c00" <= c <= "\u0c7f" or "\u0900" <= c <= "\u097f" for c in str(r)):
+        if font.stem not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(font.stem, str(font)))
         for style in ("Title", "Heading2", "BodyText"):
-            styles[style].fontName = "Nirmala"
+            styles[style].fontName = font.stem
             styles[style].shaping = True
             styles[style].leading = styles[style].fontSize * 1.6
     styles["Title"].textColor = HexColor("#8f482f")
@@ -45,6 +49,18 @@ def recipe_pdf(r):
             add(f"{n}. {item}" if key == "instructions" else f"• {item}")
         if not r.get(key):
             add("No verified cooking instructions available." if key == "instructions" else "Not recorded.")
+    moments = (r.get("recording") or {}).get("guide", [])
+    if moments:
+        add("Cooking checkpoints · verify against the recording", "Heading2")
+        for moment in moments:
+            add(f"{moment['start']}s - {moment['end']}s · {moment['quote']}")
+            for photo in moment["photos"]:
+                if photo["cues"]:
+                    add(f"{photo['seconds']}s · Possible " + ", ".join(photo["cues"]))
+            for caption in moment.get("captions", []):
+                add(f"Caption {caption['start']}s · {caption['text']} (verify)")
+            for hint in moment["hints"]:
+                add(hint)
     if r.get("corrections"):
         add("Corrected transcript", "Heading2")
         add(" ".join(r["corrections"]))

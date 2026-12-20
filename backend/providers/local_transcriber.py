@@ -101,7 +101,11 @@ class LocalTranscriber(Transcriber):
         detected = None if language == "auto" else language
         ctc = None
         attempted_ctc = False
-        for offset, audio in self._windows(path, warnings):
+        windows = self._windows(path, warnings)
+        if detected == "hi":
+            windows = ((offset + i / SAMPLE_RATE, audio[i:i + 15 * SAMPLE_RATE])
+                       for offset, audio in windows for i in range(0, len(audio), 15 * SAMPLE_RATE))
+        for offset, audio in windows:
             if model is None and (detected != "te" or TELUGU_MODEL != "indicconformer"):
                 model = self._load_model()
             try:
@@ -128,7 +132,7 @@ class LocalTranscriber(Transcriber):
                     if detected == "te" and "te" not in getattr(model, "supported_languages", ["te"]):
                         raise RuntimeError("Select a multilingual Whisper model for Telugu.")
                     options = {"vad_filter": True, "beam_size": 5}
-                    if detected == "te":
+                    if detected in {"te", "hi"}:
                         options.update(task="transcribe", temperature=0, condition_on_previous_text=False,
                                        no_repeat_ngram_size=6,
                                        vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 240})

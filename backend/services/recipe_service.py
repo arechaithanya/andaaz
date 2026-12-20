@@ -11,6 +11,8 @@ from ..providers.local_recipe_provider import LocalReviewProvider
 from .storage_service import provider_for
 from .audio_service import audio_source
 from .video_service import extract_frames
+from .cooking_guide import targets
+from .caption_ocr import recognize
 
 def update(recording_id, **fields):
     with Session.begin() as db:
@@ -41,12 +43,7 @@ def process_media(rec, path, storage, recipe_provider="local"):
     directory.mkdir(parents=True, exist_ok=True)
     update(recording_id, stage=2)
     frames, observations = [], []
-    if rec.kind == "video":
-        try:
-            frames, observations = extract_frames(path, directory)
-        except Exception:
-            observations = ["Frame extraction failed. Check the video codec and disk space."]
-    update(recording_id, stage=3, frames=frames)
+    failure = None
     audio = None
     job = {}
 
@@ -56,7 +53,7 @@ def process_media(rec, path, storage, recipe_provider="local"):
 
     try:
         audio = audio_source(path, rec.kind, directory, rec.mode)
-        update(recording_id, stage=4)
+        update(recording_id, stage=3)
         if rec.mode == "demo":
             transcriber = DemoTranscriber()
         elif rec.mode == "aws":
@@ -68,19 +65,29 @@ def process_media(rec, path, storage, recipe_provider="local"):
         reason = str(exc) if isinstance(exc, RuntimeError) else "Audio processing failed. Check the recording."
         if job and job["status"] not in {"FAILED", "CANCELLED", "CANCELED", "TIMED_OUT"}:
             progress(job["name"], "RESULT_ERROR" if job["status"] == "COMPLETED" else "REQUEST_ERROR")
-        if not frames:
-            raise RuntimeError(" ".join([reason, *observations])) from exc
+        failure = reason
         transcript = {
             "text": "", "segments": [], "language": "" if rec.mode == "aws" else rec.language, "demo": False,
             "warnings": [reason + " Frames retained for manual review."],
         }
+    update(recording_id, stage=4)
+    if rec.kind == "video":
+        try:
+            focus = targets(transcript["segments"], rec.mode)
+            frames, observations = extract_frames(path, directory, focus) if focus else extract_frames(path, directory)
+        except Exception:
+            observations = ["Frame extraction failed. Check the video codec and disk space."]
+    if frames and rec.mode != "demo" and transcript.get("segments"):
+        transcript["captions"] = recognize(frames, directory)
+    if failure and not frames:
+        raise RuntimeError(" ".join([failure, *observations]))
     if job:
         transcript["transcription_job"] = job
     artifacts = [directory / frame["filename"] for frame in frames]
     if audio is not None and audio != path:
         artifacts.insert(0, audio)
     observations = transcript.get("warnings", []) + observations
-    update(recording_id, stage=5, transcript=transcript)
+    update(recording_id, stage=5, frames=frames, transcript=transcript)
     storage.store_artifacts(recording_id, artifacts)
     provider = DemoRecipeProvider() if rec.mode == "demo" else LocalReviewProvider()
     if recipe_provider == "ollama" and rec.mode != "demo":

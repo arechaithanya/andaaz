@@ -2,14 +2,25 @@ import math
 
 from ..config import FRAME_INTERVAL
 
-def sample_times(duration):
+def sample_times(duration, targets=()):
     # Cover the whole recording even when the fixed interval exceeds the budget.
     count = min(120, math.ceil(duration / FRAME_INTERVAL))
+    if targets and duration <= 60:
+        # Uniform half-second coverage catches short captions; add speech targets
+        # as space permits without sacrificing the end of the recording.
+        dense = {i / 2 for i in range(math.ceil(duration * 2))}
+        for t in targets:
+            if len(dense) < 120 and 0 <= t < duration:
+                dense.add(round(t, 3))
+        return sorted(dense)
+    focus = {round(t, 3) for t in targets if 0 <= t < duration}
+    focus = set(sorted(focus)[:60])
+    count = min(count, 120 - len(focus))
     step = max(FRAME_INTERVAL, duration / count)
-    return [round(i * step, 3) for i in range(count)]
+    return sorted(focus.union(round(i * step, 3) for i in range(count)))
 
 
-def _webm_frames(path, directory, cv2):
+def _webm_frames(path, directory, cv2, targets):
     # OpenCV random seeks on WebM can restart decoding from the beginning
     # and report inaccurate timestamps. Decode once using presentation times.
     import av
@@ -21,7 +32,7 @@ def _webm_frames(path, directory, cv2):
         codec = stream.codec_context
         if codec.width * codec.height > 33554432:
             return [], ["Video exceeds 32 megapixels per frame. Try a lower resolution."]
-        times = sample_times(container.duration / av.time_base)
+        times = sample_times(container.duration / av.time_base, targets)
         codec.thread_type = "AUTO"
         codec.thread_count = 4
         index = 0
@@ -39,18 +50,18 @@ def _webm_frames(path, directory, cv2):
             if index == len(times):
                 break
     return frames, [
-        f"Sampled {len(frames)} of {len(times)} video frames. Visual interpretation is unavailable."
+        f"Sampled {len(frames)} of {len(times)} video frames."
     ]
 
 
-def extract_frames(path, directory):
+def extract_frames(path, directory, targets=()):
     try:
         import cv2
     except ImportError:
         return [], ["OpenCV unavailable; no video frames were analyzed."]
     if str(path).lower().endswith(".webm"):
         try:
-            result = _webm_frames(path, directory, cv2)
+            result = _webm_frames(path, directory, cv2, targets)
             if result is not None:
                 return result
         except ImportError:
@@ -68,7 +79,7 @@ def extract_frames(path, directory):
             return [], ["Video duration unavailable. Frame sampling skipped."]
         if cap.get(cv2.CAP_PROP_FRAME_WIDTH) * cap.get(cv2.CAP_PROP_FRAME_HEIGHT) > 33554432:
             return [], ["Video exceeds 32 megapixels per frame. Try a lower resolution."]
-        times = sample_times(count / fps)
+        times = sample_times(count / fps, targets)
         for seconds in times:
             try:
                 if seconds and not cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000):
@@ -85,7 +96,7 @@ def extract_frames(path, directory):
             except (cv2.error, OSError):
                 continue
         return frames, [
-            f"Sampled {len(frames)} of {len(times)} video frames. Visual interpretation is unavailable."
+            f"Sampled {len(frames)} of {len(times)} video frames."
         ]
     finally:
         cap.release()

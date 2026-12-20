@@ -279,3 +279,33 @@ def test_no_remote_model(runtime, monkeypatch):
     with pytest.raises(ValueError, match="local"):
         LocalModel()
     runtime.assert_not_called()
+
+
+def test_strands_hindi_speech_and_gesture(runtime, tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+    from backend.services.cooking_guide import guide
+
+    frames = []
+    for i in range(12):
+        filename = f"frame-{i}.jpg"
+        assert cv2.imwrite(str(tmp_path / filename), np.full((64, 64, 3), i*15, dtype=np.uint8))
+        frames.append(dict(seconds=i, filename=filename))
+    transcript = recording("थोड़ा सा घी डालें।")
+    transcript["language"] = "hi"
+    transcript["segments"][0].update(start=4, end=6)
+
+    async def inference(**kwargs):
+        images = [img for msg in kwargs["messages"] for img in msg.get("images", [])]
+        if images:
+            levels = [round(cv2.imdecode(np.frombuffer(image, np.uint8), 1).mean()/15) for image in images]
+            return reply(dict(observations=[dict(frame=levels.index(5), visible="spoonful")]))
+        return reply(SELECT if runtime.await_count == 1 else dict(STEP, ingredients=[0]))
+
+    runtime.side_effect = inference
+    result = OllamaStrandsAdapter(frames, tmp_path).extract(transcript, [], META)
+    assert runtime.await_count == 3
+    assert result.visual_evidence == [dict(seconds=5, visible="spoonful")]
+    assert guide(result, frames)[0]["photos"][-1]["cues"] == ["spoonful"]
+    assert [(i.name, i.quantity) for i in result.ingredients] == [("घी", None)]
+    assert result.instructions == ["थोड़ा सा घी डालें"]

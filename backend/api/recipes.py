@@ -1,7 +1,10 @@
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from ..database import Session
+from ..config import DATA
+from ..services.cooking_guide import guide
 from ..models import Recipe, Recording
 from ..schemas import RecipeContent
 from ..services.recipe_quality import refresh_review
@@ -19,7 +22,7 @@ def get(db, recipe_id):
 def serialize(db, recipe):
     rec = db.get(Recording, recipe.recording_id)
     return {**recipe.content, "id": recipe.id, "saved": recipe.saved, "created_at": recipe.created_at,
-        "recording": {"filename": rec.filename, "kind": rec.kind, "size": rec.size, "dish": rec.dish, "language": rec.language, "description": rec.description, "frames": rec.frames} if rec else None}
+        "recording": {"filename": rec.filename, "kind": rec.kind, "size": rec.size, "dish": rec.dish, "language": rec.language, "description": rec.description, "frames": rec.frames, "guide": guide(RecipeContent(**recipe.content), rec.frames)} if rec else None}
 
 @router.get("")
 def list_recipes():
@@ -31,12 +34,27 @@ def detail(recipe_id: str):
     with Session() as db:
         return serialize(db, get(db, recipe_id))
 
+@router.get("/{recipe_id}/frames/{index}")
+def frame(recipe_id: str, index: int):
+    with Session() as db:
+        rec = db.get(Recording, get(db, recipe_id).recording_id)
+        if rec is None or not 0 <= index < len(rec.frames):
+            raise HTTPException(404, "Frame unavailable.")
+        directory = DATA / "processing" / rec.id
+        path = (directory / rec.frames[index]["filename"]).resolve()
+        if path.parent != directory.resolve() or path.suffix != ".jpg" or not path.is_file():
+            raise HTTPException(404, "Frame unavailable.")
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
 @router.put("/{recipe_id}")
 def edit(recipe_id: str, content: RecipeContent):
     with Session.begin() as db:
         recipe = get(db, recipe_id)
         # Preserve source metadata; editing cannot relabel sample results as real analysis.
         new = content.model_dump()
+        new["captions"] = recipe.content.get("captions", [])
+        new["visual_evidence"] = recipe.content.get("visual_evidence", [])
         for key in ("mode", "original_transcript", "segments", "language"):
             new[key] = recipe.content[key]
         new["english_transcript"] = recipe.content.get("english_transcript", "")
@@ -97,7 +115,7 @@ def delete(recipe_id: str):
 @router.get("/{recipe_id}/pdf")
 def pdf(recipe_id: str, request: Request):
     with Session() as db:
-        content = get(db, recipe_id).content
+        content = serialize(db, get(db, recipe_id))
     document = recipe_pdf(content)
     archive = getattr(request.app.state, "pdf_archive", None)
     if archive:

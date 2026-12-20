@@ -3,6 +3,8 @@ import re
 from collections import defaultdict
 
 from ..schemas import Ingredient, RecipeContent
+from . import hindi
+from .cooking_guide import phrases
 from .speech_quality import AI_REVIEW_NOTE, BOIL_WATER, issue, repeated, segment_issue, severe_telugu
 
 NUMBER = r"(?:\d+\s+\d+/\d+|\d+(?:[./]\d+)?|three[- ]quarters?|quarter|half|one|two|three|four|ఒకటి|ఒక|రెండు|మూడు|నాలుగు|అర|పావు|వన్|టూ|త్రీ|హాఫ్)"
@@ -182,19 +184,30 @@ def passages(recipe, lines):
         i += 1
 
 
+def hindi_groups(recipe):
+    if recipe.mode == "aws" and recipe.language.split("-")[0] == "hi":
+        return list(phrases(recipe))
+    return []
+
+
 def bind_evidence(recipe):
     lines = evidence(recipe)
     if recipe.mode == "aws":
         lines = [" ".join(lines) if recipe.corrections else recipe.original_transcript]
+    groups = hindi_groups(recipe)
+    if groups:
+        lines = [p["quote"] for p in groups]
     citations = defaultdict(list)
     for first, last, text in passages(recipe, lines):
+        if groups:
+            first = last = groups[first]["source"]
         if source_issue(recipe, first, text) or "?" in text:
             continue
         for part in re.split(r"(?<!\d)[.,;!?।\n]+|[.,](?!\d)", text):
             if not NEGATED.search(part) and not DOUBT.search(part):
                 citations[part.strip().casefold()].extend(range(first, last+1))
     recipe.step_evidence = {
-        step: list(dict.fromkeys(citations[step.casefold().rstrip(".!")]))
+        step: list(dict.fromkeys(citations[step.casefold().rstrip(".!।")]))
         for step in recipe.instructions + recipe.preparation_steps
     }
 
@@ -272,19 +285,30 @@ def extract(recipe):
     lines = evidence(recipe)
     if recipe.mode == "aws":
         lines = [" ".join(lines)] if recipe.corrections else [recipe.original_transcript]
+    groups = hindi_groups(recipe)
+    if groups:
+        lines = [p["quote"] for p in groups]
     times = []
     seen = {}
     english = recipe.language.startswith('en')
+    is_hindi = recipe.language.split("-")[0] == "hi"
     for index, last, text in passages(recipe, lines):
         source = "Transcript"
-        if recipe.segments and recipe.mode != "aws":
+        if groups:
+            source += f" {groups[index]['start']}s"
+        elif recipe.segments and recipe.mode != "aws":
             start = recipe.segments[index].get("start")
             source += f" {start}s" if start is not None else f" passage {index+1}"
         problem = issue(text, recipe.language) if recipe.mode == "aws" else source_issue(recipe, index, text)
         if problem:
             recipe.uncertainties.append(f"{source}: {problem}. Step requires verification.")
+            if not (is_hindi and problem == hindi.LOW_AUDIO
+                    and not recipe.segments[index].get("review")):
+                continue
+        tentative = bool(problem) or bool(recipe.segments and recipe.segments[index].get("review") and recipe.segments[index]["text"] == text)
+        if is_hindi and hindi.NEGATIVE.search(text):
+            recipe.uncertainties.append(f"{source}: verify conditional or negative speech: {text}")
             continue
-        tentative = bool(recipe.segments and recipe.segments[index].get("review") and recipe.segments[index]["text"] == text)
         # Split enumerations only at explicit measure boundaries. Keep each mention.
         if recipe.language.startswith("te"):
             text = re.sub(rf"\s+(?:మరియు|అండ్|and)\s+(?={NUMBER}\s)", ", ", text, flags=re.I)
@@ -332,19 +356,22 @@ def extract(recipe):
                         recipe.uncertainties.append(f"{source}: verify conditional or negative speech: {clause}")
                     continue
                 phrase = english_object(phrase)
-            items = list(ingredients_in(phrase, source)) if phrase else []
+            if is_hindi:
+                items = list(hindi.ingredients(clause, source))
+            else:
+                items = list(ingredients_in(phrase, source)) if phrase else []
             if english and ACTION.search(clause) and re.search(r"\badd\b", clause, re.I) and not items:
                 recipe.uncertainties.append(f"{source}: unclear addition: {clause}")
                 continue
             if not items and ADD.match(phrase) and MEASURE.search(phrase):
                 recipe.uncertainties.append(f"{source}: verify ingredient measurement: {clause}")
             for item in items:
-                item.evidence_ids = list(range(index, last+1))
+                item.evidence_ids = [groups[index]["source"]] if groups else list(range(index, last+1))
                 if item.quantity and re.search(r"\bto\b|[–—]|\d-\d", item.quantity):
                     item.confidence = "low"
                     recipe.uncertainties.append(f"{source}: verify quantity range: {clause}")
                 key = (item.name.casefold(), item.quantity, item.unit)
-                if key in seen and index not in seen[key].evidence_ids:
+                if key in seen and item.evidence_ids[0] not in seen[key].evidence_ids:
                     seen[key].evidence_ids.extend(item.evidence_ids)
                     seen[key].confidence = "low"
                     recipe.uncertainties.append(f"{source}: Repeated ingredient {item.name}. Check for separate stages.")
@@ -361,6 +388,16 @@ def extract(recipe):
             if tentative or descriptive:
                 if ACTION.search(clause) or PREP.search(clause) or PRESSURE.search(clause) or FRY.search(clause):
                     recipe.uncertainties.append(f"{source}: step requires verification: {clause}")
+                continue
+            if is_hindi:
+                if re.search(r"कद्दूकस|काट|छील|धो लें", clause):
+                    steps = recipe.preparation_steps
+                elif re.search(r"डाल|मिला|पका|भून|उबाल|चलात|गरम कर|गाढ़ा होने", clause):
+                    steps = recipe.instructions
+                else:
+                    continue
+                if clause not in steps and len(steps) < 200:
+                    steps.append(clause)
                 continue
             if PRESSURE.search(clause):
                 recipe.pressure_cooking.append(clause)

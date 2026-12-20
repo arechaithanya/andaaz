@@ -94,7 +94,7 @@ function initUpload(version){
     }catch(e){for(const field of form.elements)field.disabled=false;error.textContent=e.message;button.disabled=false;button.textContent="Start processing →";}
   };
 }
-const stages=["Uploading recording","Sampling video frames","Extracting audio","Transcribing speech","Reviewing available media","Structuring recipe","Preparing final recipe"];
+const stages=["Uploading recording","Extracting audio","Transcribing speech","Matching frames to speech","Reviewing available media","Structuring recipe","Preparing final recipe"];
 async function poll(id,mode,version){
   const url="/api/status/"+encodeURIComponent(id);
   if(version!==routeVersion)return;
@@ -119,12 +119,12 @@ async function poll(id,mode,version){
       $("#progress").value=s.state==="complete"?7:Math.max(1,s.stage-1);
       const labels=stages.slice();
       labels[0]=s.state==="uploaded"?"Upload received · waiting to start":"Recording uploaded";
-      if(s.kind==="audio") labels[1]="Audio input (no frames)";
-      else if(s.stage>2) labels[1]=s.frame_count+" video frames sampled";
+      if(s.kind==="audio") labels[3]="Audio input (no frames)";
+      else if(s.stage>4) labels[3]=s.frame_count+" video frames sampled";
       if(mode==="demo"){
-        labels[2]="Audio extraction skipped in demo";
-        labels[3]="Loading sample transcript";
-      }else if(s.kind==="audio") labels[2]="Using original audio";
+        labels[1]="Audio extraction skipped in demo";
+        labels[2]="Loading sample transcript";
+      }else if(s.kind==="audio") labels[1]="Using original audio";
       $("#stage-list").innerHTML=labels.map((name,i)=>'<li class="'+(s.state==="complete"||i+1<s.stage?"done":i+1===s.stage?"current":"")+'"><span>'+(s.state==="complete"||i+1<s.stage?"✓":i+1)+'</span>'+esc(name)+(i+1===s.stage&&s.state==="processing"?" · in progress":"")+'</li>').join("");
       if(s.state==="complete"){location.hash="recipe/"+s.recipe_id;return;}
       if(s.state==="error"||s.state==="deleted"||(s.state==="uploaded"&&++uploads>3)){ $("#process-error").textContent=s.error||"Processing has not started or this recipe was deleted.";$("#retry-actions").hidden=false;return;}
@@ -173,7 +173,7 @@ async function cookbook(version){
 }
 function listBlock(title,values,ordered=false,recipe=null){
   function citations(step){
-    if(!recipe || recipe.mode==="aws")return "";
+    if(!recipe || (recipe.mode==="aws" && !recipe.language.startsWith("hi")))return "";
     return (recipe.step_evidence?.[step]||[]).map(index=>{
       const s=recipe.segments[index];
       return s?'<button class="text-btn evidence" data-source="'+Number(index)+'">'+esc(s.start)+'s</button>':"";
@@ -199,6 +199,22 @@ function ingredientTable(items,segments){
   if(!items.length)return '<p>No clear ingredients. Add them during review.</p>';
   return '<table class="review-table"><thead><tr><th>Ingredient</th><th>Quantity</th></tr></thead><tbody>'+items.map(i=>'<tr><td>'+esc(i.name)+'<small>'+sourceLink(i,segments)+' · '+esc(i.confidence)+' confidence'+'</small></td><td class="'+(!i.quantity||i.confidence==="low"?"unknown":"")+'">'+esc(i.quantity?[i.quantity,i.unit].filter(Boolean).join(" "):"Quantity not specified")+(i.quantity_status?'<small>'+esc(i.quantity_status)+' quantity</small>':'')+'</td></tr>').join("")+'</tbody></table>';
 }
+function cookingGuide(r){
+  const moments=r.recording?.guide||[];
+  if(!moments.length)return "";
+  const cards=moments.map(m=>{
+    const photos=m.photos.map(photo=>{
+      const url="/api/recipes/"+encodeURIComponent(r.id)+"/frames/"+Number(photo.index);
+      const cue=photo.cues.length?" · Possible "+esc(photo.cues.join(", ")):"";
+      return '<figure><a href="'+url+'" target="_blank" rel="noopener"><img loading="lazy" src="'+url+'" alt="Recording at '+esc(photo.seconds)+' seconds"></a><figcaption>'+esc(photo.label)+' · '+esc(photo.seconds)+'s'+cue+'</figcaption></figure>';
+    }).join("");
+    return '<article><button class="text-btn evidence" data-source="'+Number(m.source)+'">'+esc(m.start)+'s – '+esc(m.end)+'s · View transcript</button>'+
+      '<blockquote>'+esc(m.quote)+'</blockquote><div class="cue-photos">'+photos+'</div>'+
+      (m.captions||[]).map(c=>'<p class="meta">On-screen caption · '+esc(c.start)+'s · '+esc(c.text)+'</p>').join("")+m.hints.map(h=>'<p>'+esc(h)+'</p>').join("")+'</article>';
+  });
+  return '<section class="panel cooking-guide"><h2>Cooking checkpoints</h2><p class="meta">Review the cook’s words'+(r.corrections?.length?" with your corrections":"")+'. Nearby pictures and suggested cues need verification.</p>'+
+    cards.slice(0,3).join("")+(cards.length>3?'<details><summary>Show '+(cards.length-3)+' more checkpoints</summary>'+cards.slice(3).join("")+'</details>':"")+'</section>';
+}
 function renderRecipe(r,edit=false){
   if(edit){renderEdit(r);return;}
   const id=esc(r.id), rec=r.recording;
@@ -208,7 +224,7 @@ function renderRecipe(r,edit=false){
     '<div class="facts">'+[["Preparation",r.preparation_time],["Cooking",r.cooking_time],["Servings",r.servings],["Category",r.category],["Cuisine",r.cuisine]].map(([label,value])=>'<div><small>'+label+'</small><strong>'+esc(value||"Unknown")+'</strong></div>').join("")+'</div>'+
     '<div class="recipe-layout"><div><section class="panel"><h2>Ingredients</h2>'+ingredientTable(r.ingredients,r.segments)+'</section>'+listBlock("Needs review",[...r.uncertainties,...(r.validation_notes||[])])+
     '<section class="panel"><h2>Original recording</h2>'+(rec?'<p><strong>'+esc(rec.filename)+'</strong></p><p>'+esc(rec.kind)+' · '+size(rec.size)+' · '+esc(rec.language)+'</p><p>'+esc(rec.dish)+'</p><p>'+esc(rec.description)+'</p><p>'+rec.frames.length+' sampled video frames</p>':'<p>Unavailable.</p>')+'</section></div>'+
-    '<div>'+listBlock("Preparation",r.preparation_steps||[],true,r)+listBlock("Cooking instructions",r.instructions,true,r)+listBlock("Heat",r.heat||[])+listBlock("Pressure cooking",r.pressure_cooking||[])+listBlock("Frying",r.frying||[])+listBlock("Serving suggestions",r.serving_suggestions||[])+listBlock("Tips",r.tips)+listBlock("Observations",r.observations)+listBlock("Family variations",r.variations)+transcriptPanel(r)+'</div></div></section>';
+    '<div>'+cookingGuide(r)+listBlock("Video captions (OCR · verify)",(r.captions||[]).map(c=>c.start+"s · "+c.text))+listBlock("Preparation",r.preparation_steps||[],true,r)+listBlock("Cooking instructions",r.instructions,true,r)+listBlock("Heat",r.heat||[])+listBlock("Pressure cooking",r.pressure_cooking||[])+listBlock("Frying",r.frying||[])+listBlock("Serving suggestions",r.serving_suggestions||[])+listBlock("Tips",r.tips)+listBlock("Observations",r.observations)+listBlock("Family variations",r.variations)+transcriptPanel(r)+'</div></div></section>';
   $("#read-transcript").onclick=()=>{
     $("#transcript-panel").scrollIntoView();
     $("#transcript-view").focus({preventScroll:true});

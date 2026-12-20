@@ -12,6 +12,7 @@ from pydantic import create_model, Field
 
 from .. import config
 from ..agents.recipe import Workflow, sample
+from ..services.cooking_guide import targets
 from ..agents.chunks import LIMIT
 from .base import RecipeProvider
 from .local_recipe_provider import LocalReviewProvider
@@ -38,12 +39,27 @@ class LocalModel:
         if info.get("remote_host") or info.get("remote_model"):
             raise ValueError("Remote models are disabled")
         self.vision = "vision" in (info.get("capabilities") or [])
+        self.image_limit = 1 if name.lower().startswith("llava") else 8
         self.model = OllamaModel(host=url, model_id=name,
             ollama_client_args={"trust_env": False, "follow_redirects": False, "timeout": 155},
-            options={"temperature": 0, "num_ctx": 8192, "num_predict": 1500})
+            options={"temperature": 0, "num_ctx": 4096 if self.image_limit == 1 else 8192,
+                     "num_predict": 256 if self.image_limit == 1 else 1500})
+        self.text_model = self.model
+        # LLaVA is specialized for image prompts. Use a local text model for
+        # structured passage classification when it is installed.
+        if self.vision and name.lower().startswith("llava"):
+            text_name = "llama3.2:latest"
+            try:
+                text_info = model_info(url, text_name)
+                if not text_info.get("remote_host") and not text_info.get("remote_model"):
+                    self.text_model = OllamaModel(host=url, model_id=text_name,
+                        ollama_client_args={"trust_env": False, "follow_redirects": False, "timeout": 155},
+                        options={"temperature": 0, "num_ctx": 4096, "num_predict": 512})
+            except (httpx.HTTPError, ValueError):
+                pass
         self.calls = 0
         self.max_calls = 4
-        self.deadline = monotonic() + 180
+        self.deadline = monotonic() + 540
 
     def plan(self, chunks):
         # Two stages, one retry each, plus optional vision. Bound total latency.
@@ -51,7 +67,9 @@ class LocalModel:
         self.deadline = monotonic() + 540
 
     async def generate(self, schema, messages, system):
-        async for event in self.model.structured_output(schema, messages, system_prompt=system):
+        model = self.model if any("image" in block for message in messages
+                                  for block in message.get("content", [])) else self.text_model
+        async for event in model.structured_output(schema, messages, system_prompt=system):
             if "output" in event:
                 return event["output"]
         raise ValueError("Empty model response")
@@ -87,9 +105,13 @@ class LocalModel:
                 result = asyncio.run(asyncio.wait_for(self.generate(schema, messages, system), remaining))
                 logging.getLogger("andaaz.ollama").info("Local inference completed attempt=%d", self.calls)
                 return result
-            except httpx.ReadTimeout:
-                if attempt or self.calls >= self.max_calls:
+            except httpx.ReadTimeout as exc:
+                logging.getLogger("andaaz.ollama").warning("Inference attempt failed (%s)", type(exc).__name__)
+                if (images and self.image_limit == 1) or attempt or self.calls >= self.max_calls:
                     raise
+            except Exception as exc:
+                logging.getLogger("andaaz.ollama").warning("Inference failed (%s)", type(exc).__name__)
+                raise
 
 
 class OllamaStrandsAdapter(RecipeProvider):
@@ -106,7 +128,9 @@ class OllamaStrandsAdapter(RecipeProvider):
             job = Workflow(baseline, LocalModel())
             if self.frames and job.client.vision:
                 try:
-                    job.frames = list(sample(self.frames, self.directory))
+                    focus = targets(baseline.segments, baseline.mode)
+                    options = {"limit": job.client.image_limit, "max_side": 336} if job.client.image_limit != 8 else {}
+                    job.frames = list(sample(self.frames, self.directory, focus, **options))
                 except Exception:
                     job.frames = []
                 if not job.frames:

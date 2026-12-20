@@ -161,13 +161,13 @@ python -c "from huggingface_hub import snapshot_download; from backend.providers
 
 Local Telugu translation operates on the original text. Weak sections may show only literal measures or an unclear marker. Script, repetition, token score, numeric and back-translation checks are heuristics. Telugu accuracy requires an independently checked reference. For Hindi, the existing Whisper speech translation remains available. AWS mode supplies original speech only.
 
-The draft parser uses transcript clauses, never translation or visual observations. It recognizes limited Telugu and English cooking patterns and can miss steps. Review all quantities. Corrections are saved separately from the original segments. Edit recipe fields alongside corrections. Existing drafts are not automatically regenerated. For private local testing set ANDAAZ_STORAGE=local before startup.
+The draft parser uses transcript clauses, never translation or visual observations. It recognizes limited Hindi, Telugu and English cooking patterns and can miss steps. Review all quantities. Corrections are saved separately from the original segments. Edit recipe fields alongside corrections. Existing drafts are not automatically regenerated. For private local testing set ANDAAZ_STORAGE=local before startup.
 
 ## Real transcription (optional)
 
-Follow the optional media setup in the Windows or macOS section above. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. The original is displayed first with a separate English view. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV samples representative frames at the configured interval (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
+Follow the optional media setup in the Windows or macOS section above. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. The original is displayed first with a separate English view. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV combines interval sampling with speech-timed frames (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
 
-**Scope:** Rule-based extraction produces an editable draft where supported. Video observations report sampling/decoding status, not semantic cooking observations; no visual model has been configured. Demo audio extraction is intentionally skipped. PDF output uses ReportLab built-in fonts; complex Telugu/Hindi scripts may not render correctly in PDFs, although the web app stores Unicode text.
+**Scope:** Rule-based extraction produces an editable draft where supported. The optional Strands workflow can suggest visual cues with a vision-capable Ollama model. Demo audio extraction is intentionally skipped. PDF output depends on available system fonts; complex Telugu/Hindi scripts may not render correctly in PDFs, although the web app stores Unicode text.
 
 ## Architecture
 
@@ -296,7 +296,7 @@ For an authorized future live test, set the region, bucket and role or profile a
 
 ### How a job runs
 
-1. The existing background worker samples video frames, then FFmpeg extracts mono WAV audio. Standalone WAV, MP3, M4A, FLAC, OGG and WebM pass through. AAC is converted to WAV. Codec and service limits still apply.
+1. FFmpeg extracts mono WAV audio before transcription. The worker then samples video around timed speech. Standalone WAV, MP3, M4A, FLAC, OGG and WebM pass through. AAC is converted to WAV. Codec and service limits still apply.
 2. The worker uploads a dedicated encrypted input to `<prefix>/input/<job>.<format>` and calls StartTranscriptionJob with a unique andaaz UUID name. It polls GetTranscriptionJob and reads `<prefix>/output/<job>.json` via authenticated S3 GetObject. No arbitrary result URL is fetched.
 3. GET `/api/status/{recording_id}` includes `transcription_job` with the current name and status when available. SQLite keeps the current attempt. The draft preserves original text, reported language and word timestamps with optional speaker labels. Unknown language remains blank. AWS mode provides no English translation. Faster-Whisper translation is unchanged.
 4. Failed audio-only jobs can be retried. When video frames survive, the existing fallback can complete a manual draft with a warning. A timeout stops polling locally. An in-flight SDK call can finish later. The [batch job API](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_TranscriptionJob.html) lists QUEUED, IN_PROGRESS, FAILED and COMPLETED. The provider also handles cancellation responses defensively. It cannot cancel a running AWS job. A restart interrupts the local worker. Check the original job before retrying, since a retry uses a new name and may be charged again.
@@ -347,6 +347,33 @@ S3 and Amazon Transcribe remain independent options with their existing AWS cred
 The existing frontend follows the configured recipe provider. POST /api/process/{recording_id}
 accepts optional recipe_provider values local or ollama. The server must enable ollama first.
 Demo always bypasses AI. Existing recipes, edits and exports never trigger inference.
+
+### Cooking checkpoints
+
+Upload a cooking video and choose Hindi with either local speech transcription or
+Amazon Transcribe. In the recipe, open Cooking checkpoints to see nearby pictures,
+the spoken words and beginner tips. Select a time to inspect the transcript or a
+picture to enlarge it. Transcript corrections update the guide while retaining the
+original speech. PDF exports include the checkpoint text and times.
+
+The worker prioritizes phrases such as “थोड़ा सा”, appearance cues and the moment
+just before an addition. It samples up to 60 targeted frames within the 120-frame
+limit. The guide displays up to 200 matching moments. The app serves sampled JPEGs
+from local processing storage at /api/recipes/{recipe_id}/frames/{index}. Keep the
+app on localhost and retain that directory even when using S3.
+
+With ANDAAZ_AGENT_PROVIDER=ollama and a vision-capable model, Strands can flag
+possible pinches, spoonfuls, handfuls and changes in appearance. Timing is approximate.
+Check the pictures and enter confirmed quantities through Edit recipe. A gesture
+alone cannot establish grams or tablespoons. For caption OCR, install Tesseract
+(e.g. `brew install tesseract` on macOS). macOS Vision is an optional fallback.
+Short videos with timed cooking speech are sampled every half second within the
+120-frame cap. OCR captions and Hindi-to-English speech translation supplement
+the recipe with provisional quantities and step suggestions. The original
+transcript and timestamps remain available. When the configured vision model is
+LLaVA and Llama 3.2 is installed locally, Strands uses Llama 3.2 for text
+classification and bounded single-image LLaVA requests for vision. Audio-only recordings retain spoken
+cues. Demo mode skips alignment.
 
 The Strands graph explicitly uses OllamaModel at a loopback HTTP address. It checks
 /api/show for capabilities and rejects remote models. Transcript analysis selects
