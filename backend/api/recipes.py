@@ -1,7 +1,11 @@
-from fastapi import APIRouter, HTTPException, Response
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException, Request, Response
 from ..database import Session
 from ..models import Recipe, Recording
 from ..schemas import RecipeContent
+from ..services.recipe_quality import refresh_review
+from ..providers.text_translation import translate_telugu
 from ..services.pdf_service import recipe_pdf
 
 router = APIRouter(prefix="/api/recipes")
@@ -37,6 +41,38 @@ def edit(recipe_id: str, content: RecipeContent):
             new[key] = recipe.content[key]
         new["english_transcript"] = recipe.content.get("english_transcript", "")
         new["english_segments"] = recipe.content.get("english_segments", [])
+        if "corrections" not in content.model_fields_set:
+            new["corrections"] = recipe.content.get("corrections", [])
+        if new["corrections"] and len(new["corrections"]) != len(new["segments"]):
+            raise HTTPException(422, "Correct each segment without changing its timing.")
+        if new["language"].startswith("te") and "transcript_quality" not in recipe.content:
+            # Do not expose a legacy audio-to-English guess as text translation after an edit.
+            new["english_transcript"] = ""
+            new["english_segments"] = []
+        if new["corrections"] != recipe.content.get("corrections", []):
+            new["english_segments"] = []
+            new["english_transcript"] = ""
+            new["uncertainties"] = [note for note in new["uncertainties"] if note not in {
+                "Some translations were withheld. Verify the original.",
+                "Machine translation requires review against the original.",
+                "Telugu text translation unavailable. Check the local translation model.",
+                "Some Telugu translations unavailable. Check the local translation model.",
+            }]
+            if new["language"].split("-")[0] == "te" and new["mode"] == "local":
+                source = [
+                    {"text": text, "start": segment["start"], "end": segment["end"]}
+                    if segment["text"] != text else segment
+                    for segment, text in zip(new["segments"], new["corrections"])
+                ]
+                translated, warning = translate_telugu(source or new["segments"])
+                new["english_segments"] = translated
+                new["english_transcript"] = " ".join(s["text"] for s in translated)
+                if warning and warning not in new["uncertainties"]:
+                    new["uncertainties"].append(warning)
+        if new["mode"] != "demo":
+            reviewed = RecipeContent(**new)
+            refresh_review(reviewed, RecipeContent(**recipe.content))
+            new = reviewed.model_dump()
         recipe.content = new
         return serialize(db, recipe)
 
@@ -59,7 +95,15 @@ def delete(recipe_id: str):
     return Response(status_code=204)
 
 @router.get("/{recipe_id}/pdf")
-def pdf(recipe_id: str):
+def pdf(recipe_id: str, request: Request):
     with Session() as db:
-        recipe = get(db, recipe_id)
-        return Response(recipe_pdf(recipe.content), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="andaaz-recipe.pdf"'})
+        content = get(db, recipe_id).content
+    document = recipe_pdf(content)
+    archive = getattr(request.app.state, "pdf_archive", None)
+    if archive:
+        archive.mkdir(parents=True, exist_ok=True)
+        path = archive / f"{recipe_id}-{uuid4().hex}.pdf"
+        with path.open("xb") as output:
+            output.write(document)
+    return Response(document, media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="andaaz-recipe.pdf"'})

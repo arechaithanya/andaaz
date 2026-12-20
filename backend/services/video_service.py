@@ -9,11 +9,54 @@ def sample_times(duration):
     return [round(i * step, 3) for i in range(count)]
 
 
+def _webm_frames(path, directory, cv2):
+    # OpenCV random seeks on WebM can restart decoding from the beginning
+    # and report inaccurate timestamps. Decode once using presentation times.
+    import av
+    frames = []
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        if not container.duration or container.duration <= 0:
+            return None
+        codec = stream.codec_context
+        if codec.width * codec.height > 33554432:
+            return [], ["Video exceeds 32 megapixels per frame. Try a lower resolution."]
+        times = sample_times(container.duration / av.time_base)
+        codec.thread_type = "AUTO"
+        codec.thread_count = 4
+        index = 0
+        for picture in container.decode(stream):
+            actual = picture.time
+            if actual is None or actual < times[index]:
+                continue
+            if picture.width * picture.height > 33554432:
+                break
+            filename = f"frame-{times[index]}.jpg"
+            if cv2.imwrite(str(directory / filename), picture.to_ndarray(format="bgr24")):
+                frames.append({"seconds": round(actual, 3), "filename": filename})
+            while index < len(times) and times[index] <= actual:
+                index += 1
+            if index == len(times):
+                break
+    return frames, [
+        f"Sampled {len(frames)} of {len(times)} video frames. Visual interpretation is unavailable."
+    ]
+
+
 def extract_frames(path, directory):
     try:
         import cv2
     except ImportError:
         return [], ["OpenCV unavailable; no video frames were analyzed."]
+    if str(path).lower().endswith(".webm"):
+        try:
+            result = _webm_frames(path, directory, cv2)
+            if result is not None:
+                return result
+        except ImportError:
+            pass  # OpenCV-only installations retain the original path.
+        except (OSError, ValueError, IndexError, cv2.error):
+            return [], ["WebM decoding failed. Check the recording and disk space."]
     cap = cv2.VideoCapture(str(path))
     frames = []
     try:
