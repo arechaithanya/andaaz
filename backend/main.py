@@ -23,6 +23,7 @@ app.include_router(recipes.router)
 def config():
     import importlib.util
     import shutil
-    return {"amazon_transcribe": settings.TRANSCRIBER == "aws", "max_upload_mb": MAX_BYTES // 1024 // 1024, "local_transcription": importlib.util.find_spec("faster_whisper") is not None, "opencv": importlib.util.find_spec("cv2") is not None, "ffmpeg": shutil.which("ffmpeg") is not None}
+    return {"storage": settings.STORAGE, "recipe_provider": settings.AGENT_PROVIDER,
+            "amazon_transcribe": settings.TRANSCRIBER == "aws", "max_upload_mb": MAX_BYTES // 1024 // 1024, "local_transcription": importlib.util.find_spec("faster_whisper") is not None, "opencv": importlib.util.find_spec("cv2") is not None, "ffmpeg": shutil.which("ffmpeg") is not None}
 
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")

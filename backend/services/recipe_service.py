@@ -1,3 +1,4 @@
+import logging
 from uuid import uuid4
 from ..database import Session
 from ..models import Recording, Recipe
@@ -17,19 +18,24 @@ def update(recording_id, **fields):
         for key, value in fields.items():
             setattr(record, key, value)
 
-def process_recording(recording_id):
+logger = logging.getLogger("andaaz.processing")
+
+
+def process_recording(recording_id, recipe_provider="local"):
     try:
         with Session() as db:
             rec = db.get(Recording, recording_id)
+        logger.info("Processing started kind=%s mode=%s provider=%s", rec.kind, rec.mode, recipe_provider)
         storage = provider_for(rec.storage_key)
         with storage.materialize(rec.storage_key, rec.size) as path:
-            process_media(rec, path, storage)
+            process_media(rec, path, storage, recipe_provider)
     except Exception as exc:
+        logger.error("Processing failed (%s)", type(exc).__name__)
         message = str(exc) if isinstance(exc, RuntimeError) else "Processing failed. Check the recording and try again."
         update(recording_id, state="error", error=message)
 
 
-def process_media(rec, path, storage):
+def process_media(rec, path, storage, recipe_provider="local"):
     recording_id = rec.id
     directory = DATA / "processing" / recording_id
     directory.mkdir(parents=True, exist_ok=True)
@@ -77,8 +83,11 @@ def process_media(rec, path, storage):
     update(recording_id, stage=5, transcript=transcript)
     storage.store_artifacts(recording_id, artifacts)
     provider = DemoRecipeProvider() if rec.mode == "demo" else LocalReviewProvider()
+    if recipe_provider == "ollama" and rec.mode != "demo":
+        from ..providers.ollama_provider import OllamaStrandsAdapter
+        provider = OllamaStrandsAdapter(frames, directory)
     update(recording_id, stage=6)
-    content = provider.extract(transcript, observations, {"dish": rec.dish, "description": rec.description})
+    content = provider.extract(transcript, observations, {"dish": rec.dish, "description": rec.description, "mode": rec.mode})
     if rec.mode == "aws":
         content.mode = "aws"
     update(recording_id, stage=7)
@@ -88,3 +97,4 @@ def process_media(rec, path, storage):
         db.add(recipe)
         record.recipe_id = recipe.id
         record.state = "complete"
+    logger.info("Processing complete frames=%d segments=%d", len(frames), len(content.segments))

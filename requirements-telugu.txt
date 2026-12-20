@@ -1,0 +1,2 @@
+-r requirements-media.txt
+sentencepiece>=0.2,<1

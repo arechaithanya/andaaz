@@ -145,11 +145,29 @@ Internet access is needed for the first dependency installation and initial spee
 
 The cookbook initially contains no saved recipes.
 
+## Local Telugu transcription and recipe review
+
+Choose Telugu explicitly for known Telugu recordings. Auto uses Faster-Whisper language detection. The optional local Telugu path uses the [AI4Bharat IndicConformer Telugu CTC export](https://huggingface.co/sulabhkatiyar/indicconformer-120m-onnx) with Silero speech detection and approximate timestamps. The default `ANDAAZ_TELUGU_MODEL=indicconformer` uses cached weights only. Select `whisper` to use the configured multilingual Whisper model instead. If the Telugu weights are missing the app falls back with a warning.
+
+Install in the activated virtual environment, using the same HF_HOME at setup and runtime. The following downloads public model weights only. Review model terms before use. The optional [NLLB text translator](https://huggingface.co/facebook/nllb-200-distilled-600M) is a noncommercial research model, unsuitable for production deployment. Omit the second download to leave full translation unavailable.
+
+```powershell
+$env:HF_HOME = "$PWD\.venv\hf"
+$env:HF_HUB_OFFLINE = "0"
+python -m pip install -r requirements-telugu.txt
+python -c "from huggingface_hub import snapshot_download; snapshot_download('sulabhkatiyar/indicconformer-120m-onnx', allow_patterns=['te/model.onnx','te/vocab.json'])"
+python -c "from huggingface_hub import snapshot_download; from backend.providers.text_translation import MODEL, FILES; snapshot_download(MODEL,allow_patterns=FILES)"
+```
+
+Local Telugu translation operates on the original text. Weak sections may show only literal measures or an unclear marker. Script, repetition, token score, numeric and back-translation checks are heuristics. Telugu accuracy requires an independently checked reference. For Hindi, the existing Whisper speech translation remains available. AWS mode supplies original speech only.
+
+The draft parser uses transcript clauses, never translation or visual observations. It recognizes limited Telugu and English cooking patterns and can miss steps. Review all quantities. Corrections are saved separately from the original segments. Edit recipe fields alongside corrections. Existing drafts are not automatically regenerated. For private local testing set ANDAAZ_STORAGE=local before startup.
+
 ## Real transcription (optional)
 
-Follow the optional media setup in the Windows or macOS section above. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. English is displayed first; the original is retained in a collapsible section. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV samples representative frames at the configured interval (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
+Follow the optional media setup in the Windows or macOS section above. Select **Local speech transcription — manual recipe review**, with Telugu, Hindi, English or automatic language identification. Faster-Whisper may download a model on first use; the model name is configurable via `ANDAAZ_WHISPER_MODEL`. CPU inference uses int8. Transcription produces original text and timestamped speech segments, plus an English translation for non-English speech when available. The original is displayed first with a separate English view. Translation can misinterpret ingredient names, measurements and times, so verify against the audio. English is also preferred in PDF exports. Video audio is extracted via FFmpeg, and OpenCV samples representative frames at the configured interval (maximum 120 frames). For video-only frame sampling without Whisper, install `opencv-python-headless` independently.
 
-**Scope:** local transcription does not semantically extract ingredients or instructions. It produces an editable, empty recipe draft alongside the transcript instead of inventing facts. Video observations report sampling/decoding status, not semantic cooking observations; no visual model has been configured. Demo audio extraction is intentionally skipped. PDF output uses ReportLab built-in fonts; complex Telugu/Hindi scripts may not render correctly in PDFs, although the web app stores Unicode text.
+**Scope:** Rule-based extraction produces an editable draft where supported. Video observations report sampling/decoding status, not semantic cooking observations; no visual model has been configured. Demo audio extraction is intentionally skipped. PDF output uses ReportLab built-in fonts; complex Telugu/Hindi scripts may not render correctly in PDFs, although the web app stores Unicode text.
 
 ## Architecture
 
@@ -307,10 +325,44 @@ node --check frontend/app.js
 
 Tests force local defaults, mock AWS requests and validate submission shapes against botocore. The optional Transcribe tests skip without boto3. No live job, bucket permissions or transcription accuracy is verified by these tests.
 
-## Future AWS integration
+## Local Strands Agents with Ollama
 
-- Replace the conservative local review provider with a Bedrock-backed RecipeProvider that cites transcript/frame evidence, validates the structured response and marks uncertain quantities.
-- Implement Strands Agents orchestration for the worker pipeline. The included BedrockStrandsAdapter explicitly raises until configured.
-- Use IAM roles or the AWS SDK's credential chain, not hardcoded keys.
+Install Ollama and start its local server. In the application virtual environment run
+`python -m pip install -r requirements-ollama.txt`. Use `ollama list` to check installed models.
+If needed, `ollama pull llama3.2:latest` downloads approximately 2 GB. The tested 3.2B Q4_K_M
+model used about 3.1 GB on CPU with an 8192-token context. Allow additional RAM for
+Windows, transcription and video processing.
 
-S3 and Amazon Transcribe tests use mocked AWS services. Live permissions and billing depend on your AWS environment. No deployment or public URL is included.
+Set these values in the root .env and restart FastAPI to use AI for new recordings.
+
+```dotenv
+ANDAAZ_AGENT_PROVIDER=ollama
+OLLAMA_HOST=http://127.0.0.1:11434
+OLLAMA_MODEL=llama3.2:latest
+```
+
+ANDAAZ_AGENT_PROVIDER defaults to local for plain deterministic extraction.
+Set ANDAAZ_STORAGE=local and ANDAAZ_TRANSCRIBER=local for a fully offline workflow.
+S3 and Amazon Transcribe remain independent options with their existing AWS credentials.
+The existing frontend follows the configured recipe provider. POST /api/process/{recording_id}
+accepts optional recipe_provider values local or ollama. The server must enable ollama first.
+Demo always bypasses AI. Existing recipes, edits and exports never trigger inference.
+
+The Strands graph explicitly uses OllamaModel at a loopback HTTP address. It checks
+/api/show for capabilities and rejects remote models. Transcript analysis selects
+passage IDs. Optional visual analysis uses up to eight sampled, deduplicated JPEGs
+only for vision-capable models. Llama 3.2 3B is text-only. OpenCV frames remain
+available for manual review. Visual observations never establish ingredients or amounts.
+Extraction groups IDs by field using structured JSON. Python validation checks source
+support, then refinement preserves conflicts, timestamps and uncertainties. Review
+all proposed changes. Small models can omit passages or misclassify evidence.
+
+Each recording has a four-inference budget including read timeout retries, a 180-second
+graph timeout and a 1500-token response limit per call. Model metadata checks do not
+run inference. Missing dependencies, an offline server, malformed output or serialized
+evidence over 6000 UTF-8 bytes leave deterministic extraction available with review notes.
+The stored transcript is never shortened to fit the model.
+
+Run `python -m pytest -q` and `python -X utf8 tests/offline_checks.py` for regression
+checks. Install the optional dependencies for complete coverage. Automated tests mock
+Ollama and AWS. They do not require model downloads.
