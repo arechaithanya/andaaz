@@ -160,7 +160,7 @@ Browser (HTML / CSS / Vanilla JS)
       -> SQLite via SQLAlchemy (recordings, status, recipes)
       -> Background task
          -> FFmpeg (optional video audio extraction)
-         -> Transcriber (sample or optional Faster-Whisper)
+         -> Transcriber (sample, Faster-Whisper or optional Amazon Transcribe)
          -> OpenCV (optional sampled frames)
          -> RecipeProvider (demo sample or evidence-only review draft)
       -> ReportLab PDF export
@@ -188,7 +188,7 @@ The background job records actual stages in SQLite. A restarted server marks int
 |---|---|---|
 | GET | /api/config | Upload limit and optional provider availability |
 | POST | /api/upload | Multipart file, language, dish, description |
-| POST | /api/process/{recording_id} | Start or retry; JSON `{"mode":"demo"}` or `{"mode":"local"}` |
+| POST | /api/process/{recording_id} | Start or retry; JSON `{"mode":"demo"}`, `{"mode":"local"}` or enabled `{"mode":"aws"}` |
 | GET | /api/status/{recording_id} | Persisted state and recipe ID |
 | GET | /api/recipes | List saved recipes |
 | GET | /api/recipes/{recipe_id} | Read draft or saved recipe |
@@ -258,11 +258,59 @@ SQLite retains the S3 reference and recipe data. Local output files are retained
 
 A database failure triggers best-effort original object deletion. An artifact upload failure marks processing retryable. Retries reuse output keys. Interrupted uploads or database failures can leave orphaned objects and versioned buckets retain prior versions. Recipe deletion intentionally retains media. Plan retention for originals, derived objects and noncurrent versions. Budget for stored bytes, PUTs (up to 120 frames plus WAV and original), GETs and possible transfer charges. See [S3 pricing](https://aws.amazon.com/s3/pricing/), [bucket security](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html) and [SDK credentials](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html).
 
+## Optional Amazon Transcribe batch jobs
+
+The default `ANDAAZ_TRANSCRIBER=local` keeps demo and Faster-Whisper available with no AWS dependency. With local storage, neither needs AWS credentials. Install the existing optional SDK with `python -m pip install -r requirements-s3.txt` for AWS mode. Use FFmpeg for video and raw AAC conversion. Restart after changing environment settings.
+
+| Variable | Setting |
+|---|---|
+| ANDAAZ_TRANSCRIBER | `aws` enables the explicit Amazon Transcribe choice in addition to local and demo |
+| ANDAAZ_STORAGE | Independent setting for original recordings and derived artifacts. Defaults to `local` |
+| AWS_REGION | Region of the private input and output bucket and Transcribe endpoint |
+| AWS_S3_BUCKET | Existing private general purpose bucket name, without s3:// |
+| ANDAAZ_TRANSCRIBE_PREFIX | Default `andaaz/transcribe`. Use alphanumeric, underscore or hyphen components separated by slashes |
+| ANDAAZ_TRANSCRIBE_ENGLISH | English locale, one of en-IN (default), en-US or en-GB |
+| ANDAAZ_TRANSCRIBE_POLL_SECONDS | Integer 1-300, default 5 |
+| ANDAAZ_TRANSCRIBE_TIMEOUT_SECONDS | Polling budget in seconds from submission, default 1800, at least one poll interval and at most 86400 |
+| ANDAAZ_TRANSCRIBE_MAX_SPEAKERS | 0 disables diarization (default), 2-30 requests speaker labels |
+
+For an authorized future live test, set the region, bucket and role or profile as above, set `$env:ANDAAZ_TRANSCRIBER = "aws"` in PowerShell and start the server. Keep this single-user application on localhost. Select Amazon Transcribe explicitly for an authorized recording. The config flag indicates opt-in only and does not test access. AWS mode sends audio to S3 even when original storage is local. With S3 storage the original recording is uploaded independently in every mode.
+
+### How a job runs
+
+1. The existing background worker samples video frames, then FFmpeg extracts mono WAV audio. Standalone WAV, MP3, M4A, FLAC, OGG and WebM pass through. AAC is converted to WAV. Codec and service limits still apply.
+2. The worker uploads a dedicated encrypted input to `<prefix>/input/<job>.<format>` and calls StartTranscriptionJob with a unique andaaz UUID name. It polls GetTranscriptionJob and reads `<prefix>/output/<job>.json` via authenticated S3 GetObject. No arbitrary result URL is fetched.
+3. GET `/api/status/{recording_id}` includes `transcription_job` with the current name and status when available. SQLite keeps the current attempt. The draft preserves original text, reported language and word timestamps with optional speaker labels. Unknown language remains blank. AWS mode provides no English translation. Faster-Whisper translation is unchanged.
+4. Failed audio-only jobs can be retried. When video frames survive, the existing fallback can complete a manual draft with a warning. A timeout stops polling locally. An in-flight SDK call can finish later. The [batch job API](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_TranscriptionJob.html) lists QUEUED, IN_PROGRESS, FAILED and COMPLETED. The provider also handles cancellation responses defensively. It cannot cancel a running AWS job. A restart interrupts the local worker. Check the original job before retrying, since a retry uses a new name and may be charged again.
+
+### Language and region
+
+AWS lists [batch transcription](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html) for Telugu (te-IN), Hindi (hi-IN) and Indian English (en-IN), and [a Mumbai endpoint](https://docs.aws.amazon.com/general/latest/gr/transcribe.html) in ap-south-1. Auto uses [dominant-language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html). It does not split multilingual audio into languages. Confirm feature availability, audio limits, quotas and accuracy for the chosen account, language and region before relying on them.
+
+### IAM and costs
+
+Use the boto3 credential chain with an IAM role or approved temporary profile. Keep Block Public Access on, TLS and SSE-S3 enabled. In addition to any Phase 3 storage policy, grant the application `transcribe:StartTranscriptionJob` and `transcribe:GetTranscriptionJob` for its jobs and `s3:PutObject` and `s3:GetObject` on the bucket's configured input and output prefixes. Ensure Transcribe can read the input and write the output under applicable bucket policies. AWS's [permissions example](https://docs.aws.amazon.com/transcribe/latest/dg/getting-started.html) also covers bucket-level `s3:ListBucket` for service access. Scope listing by prefix where required. The application does not list objects, create buckets or pass a custom data role.
+
+[Transcribe pricing](https://aws.amazon.com/transcribe/pricing/) depends on region and duration, with a 15-second minimum per standard request. S3 requests, storage and transfer may add cost. Staged copies and results persist after success, error or timeout. Arrange private retention and lifecycle rules for these prefixes, including noncurrent versions. Do not expire inputs during active jobs.
+
+### Offline verification
+
+With the regular dependencies installed, run the following in the virtual environment. Include requirements-media.txt and FFmpeg on PATH for video tests.
+
+```powershell
+python -m pip install -r requirements-s3-test.txt
+python -m pytest tests/test_transcribe.py -q
+python -m pytest -q
+python -X utf8 tests/offline_checks.py
+node --check frontend/app.js
+```
+
+Tests force local defaults, mock AWS requests and validate submission shapes against botocore. The optional Transcribe tests skip without boto3. No live job, bucket permissions or transcription accuracy is verified by these tests.
+
 ## Future AWS integration
 
-- Implement Amazon Transcribe as a Transcriber with timestamped segments.
 - Replace the conservative local review provider with a Bedrock-backed RecipeProvider that cites transcript/frame evidence, validates the structured response and marks uncertain quantities.
 - Implement Strands Agents orchestration for the worker pipeline. The included BedrockStrandsAdapter explicitly raises until configured.
 - Use IAM roles or the AWS SDK's credential chain, not hardcoded keys.
 
-Only S3 storage is implemented. Tests use mocked S3. Live permissions and billing depend on your AWS environment. No deployment or public URL is included.
+S3 and Amazon Transcribe tests use mocked AWS services. Live permissions and billing depend on your AWS environment. No deployment or public URL is included.

@@ -2,6 +2,7 @@ from uuid import uuid4
 from ..database import Session
 from ..models import Recording, Recipe
 from ..config import DATA
+from ..providers.transcribe import AmazonTranscriber
 from ..providers.demo_transcriber import DemoTranscriber
 from ..providers.local_transcriber import LocalTranscriber
 from ..providers.demo_recipe_provider import DemoRecipeProvider
@@ -41,19 +42,34 @@ def process_media(rec, path, storage):
             observations = ["Frame extraction failed. Check the video codec and disk space."]
     update(recording_id, stage=3, frames=frames)
     audio = None
+    job = {}
+
+    def progress(name, status):
+        job.update(name=name, status=status)
+        update(recording_id, transcript={"transcription_job": dict(job)})
+
     try:
         audio = audio_source(path, rec.kind, directory, rec.mode)
         update(recording_id, stage=4)
-        transcriber = DemoTranscriber() if rec.mode == "demo" else LocalTranscriber()
+        if rec.mode == "demo":
+            transcriber = DemoTranscriber()
+        elif rec.mode == "aws":
+            transcriber = AmazonTranscriber(progress)
+        else:
+            transcriber = LocalTranscriber()
         transcript = transcriber.transcribe(audio, rec.language)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, RuntimeError) else "Audio processing failed. Check the recording."
+        if job and job["status"] not in {"FAILED", "CANCELLED", "CANCELED", "TIMED_OUT"}:
+            progress(job["name"], "RESULT_ERROR" if job["status"] == "COMPLETED" else "REQUEST_ERROR")
         if not frames:
             raise RuntimeError(" ".join([reason, *observations])) from exc
         transcript = {
-            "text": "", "segments": [], "language": rec.language, "demo": False,
+            "text": "", "segments": [], "language": "" if rec.mode == "aws" else rec.language, "demo": False,
             "warnings": [reason + " Frames retained for manual review."],
         }
+    if job:
+        transcript["transcription_job"] = job
     artifacts = [directory / frame["filename"] for frame in frames]
     if audio is not None and audio != path:
         artifacts.insert(0, audio)
@@ -63,6 +79,8 @@ def process_media(rec, path, storage):
     provider = DemoRecipeProvider() if rec.mode == "demo" else LocalReviewProvider()
     update(recording_id, stage=6)
     content = provider.extract(transcript, observations, {"dish": rec.dish, "description": rec.description})
+    if rec.mode == "aws":
+        content.mode = "aws"
     update(recording_id, stage=7)
     with Session.begin() as db:
         record = db.get(Recording, recording_id)
