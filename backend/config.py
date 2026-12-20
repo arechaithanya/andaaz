@@ -4,7 +4,8 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
-DATA = Path(os.getenv("ANDAAZ_DATA_DIR", str(ROOT / "data"))).resolve()
+DEFAULT_DATA_DIR = "/tmp/andaaz" if os.getenv("VERCEL") else str(ROOT / "data")
+DATA = Path(os.getenv("ANDAAZ_DATA_DIR", DEFAULT_DATA_DIR)).resolve()
 MAX_BYTES = max(1, int(os.getenv("ANDAAZ_MAX_UPLOAD_MB", "100"))) * 1024 * 1024
 FRAME_INTERVAL = max(1, int(os.getenv("ANDAAZ_FRAME_INTERVAL", "10")))
 STORAGE = os.getenv("ANDAAZ_STORAGE", "local").strip().lower()
