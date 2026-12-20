@@ -2,10 +2,11 @@ import shutil
 import subprocess
 
 def audio_source(path, kind, directory, mode):
-    if kind != "video" or mode == "demo":
+    convert_aac = mode == "aws" and path.suffix.lower() == ".aac"
+    if (kind != "video" and not convert_aac) or mode == "demo":
         return path
     if not shutil.which("ffmpeg"):
-        raise RuntimeError("Video audio extraction requires FFmpeg. Install it or use demo mode.")
+        raise RuntimeError("Audio extraction or conversion requires FFmpeg. Install it or use demo mode.")
     target = directory / "audio.wav"
     try:
         result = subprocess.run(

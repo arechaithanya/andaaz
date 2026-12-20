@@ -32,8 +32,10 @@ async function route(){
 function initUpload(version){
   let file=null;
   const input=$("#file"), drop=$("#drop"), form=$("#upload-form"), error=$("#upload-error"), mode=$("#mode");
-  const modeNote=()=>{$("#mode-note").textContent=mode.value==="demo"?"Demo uses a fixed sample recipe. It does not interpret your recording.":config.local_transcription?"Local speech transcription is available. Review and structure the transcript manually; no semantic AI extractor is configured.":"Faster-Whisper is not installed or could not be detected. Demo mode works without it.";};
-  api("/api/config").then(c=>{if(version!==routeVersion)return;config=c;$("#max-size").textContent=c.max_upload_mb;modeNote();}).catch(()=>{if(version===routeVersion)error.textContent="Could not reach the backend. Start the FastAPI server before uploading.";});
+  const modeNote=()=>{$("#mode-note").textContent=mode.value==="aws"?"Sends audio to Amazon S3 and Transcribe. AWS charges may apply. Original language only.":mode.value==="demo"?"Demo uses a fixed sample recipe. It does not interpret your recording.":config.local_transcription?"Local speech transcription is available. Review and structure the transcript manually; no semantic AI extractor is configured.":"Faster-Whisper is not installed or could not be detected. Demo mode works without it.";};
+  api("/api/config").then(c=>{if(version!==routeVersion)return;config=c;
+    if(c.amazon_transcribe) mode.add(new Option("Amazon Transcribe (AWS)","aws"));
+    $("#max-size").textContent=c.max_upload_mb;modeNote();}).catch(()=>{if(version===routeVersion)error.textContent="Could not reach the backend. Start the FastAPI server before uploading.";});
   mode.addEventListener("change",modeNote);
   function choose(f){
     error.textContent="";
@@ -86,7 +88,7 @@ async function poll(id,mode,version){
   while(version===routeVersion){
     try{
       const s=await api(url);if(version!==routeVersion)return;
-      $("#process-note").textContent=s.mode==="local"?"Local transcription and manual review; stages reflect actual pipeline execution.":"Demo processing: the result will be a labeled sample, not actual recipe analysis.";
+      $("#process-note").textContent=s.mode==="aws"?"Amazon Transcribe: "+(s.transcription_job?.status||"Preparing media"):s.mode==="local"?"Local transcription and manual review; stages reflect actual pipeline execution.":"Demo processing: the result will be a labeled sample, not actual recipe analysis.";
       $("#progress").value=s.state==="complete"?7:Math.max(1,s.stage-1);
       const labels=stages.slice();
       if(s.kind==="audio") labels[1]="Audio input (no frames)";
@@ -122,7 +124,7 @@ function listBlock(title,values,ordered=false){
   return '<section class="panel"><h2>'+esc(title)+'</h2>'+(values.length?'<'+tag+' class="method">'+values.map(x=>'<li>'+esc(x)+'</li>').join("")+'</'+tag+'>':'<p>Not recorded.</p>')+'</section>';
 }
 function transcriptPanel(r){
-  const lines = items => (items||[]).map(s=>'<div class="segment"><time>'+esc(s.start)+'s – '+esc(s.end)+'s</time>'+esc(s.text)+'</div>').join("");
+  const lines = items => (items||[]).map(s=>'<div class="segment"><time>'+esc(s.start)+'s – '+esc(s.end)+'s</time>'+(s.speaker?esc(s.speaker)+" ":"")+esc(s.text)+'</div>').join("");
   const original = '<p class="meta">'+(r.mode==="demo"?"Sample transcript":"Transcribed speech · "+esc(r.language))+'</p><p class="transcript">'+esc(r.original_transcript||"Not available.")+'</p>'+lines(r.segments);
   if(!r.english_transcript || r.mode==="demo")return '<section class="panel"><h2>Original transcript</h2>'+original+'</section>';
   return '<section class="panel"><h2>English transcript</h2><p class="meta">Automatically translated from speech. Cooking times, measurements and ingredient names may be mistranslated; verify against the recording.</p><p class="transcript">'+esc(r.english_transcript)+'</p>'+lines(r.english_segments)+'<details><summary>Show original-language transcript</summary>'+original+'</details></section>';
@@ -131,7 +133,7 @@ function renderRecipe(r,edit=false){
   if(edit){renderEdit(r);return;}
   const id=esc(r.id), rec=r.recording;
   app.innerHTML='<section class="wrap page"><a class="back" href="#cookbook">← Back to cookbook</a><span class="eyebrow">'+(r.saved?"SAVED FAMILY RECIPE":"REVIEW YOUR RECIPE")+'</span><h1>'+esc(r.recipe_name)+'</h1><p class="lead">'+esc(r.description)+'</p>'+
-    (r.mode==="demo"?'<div class="notice warning"><strong>Demonstration recipe.</strong> This sample is not extracted from your recording.</div>':'<div class="notice warning"><strong>Manual review required.</strong> Local transcription is not semantic recipe extraction.</div>')+
+    (r.mode==="demo"?'<div class="notice warning"><strong>Demonstration recipe.</strong> This sample is not extracted from your recording.</div>':'<div class="notice warning"><strong>Manual review required.</strong> Transcription requires manual recipe entry.</div>')+
     '<div class="actions"><button id="save-recipe" class="button primary" '+(r.saved?'disabled':'')+'>'+(r.saved?"Saved to cookbook ✓":"Save recipe")+'</button><a class="button secondary" href="#recipe/'+id+'/edit">Edit recipe</a><a class="button secondary" href="/api/recipes/'+id+'/pdf">Download PDF ↓</a><a href="#cookbook" class="text-btn">Back to cookbook</a></div>'+
     '<div class="facts">'+[["Preparation",r.preparation_time],["Cooking",r.cooking_time],["Servings",r.servings],["Category",r.category]].map(([label,value])=>'<div><small>'+label+'</small><strong>'+esc(value||"Unknown")+'</strong></div>').join("")+'</div>'+
     '<div class="recipe-layout"><div><section class="panel"><h2>Ingredients</h2>'+(!r.ingredients.length?'<p>No ingredients recorded. Add them during review.</p>':'<ul class="ingredients">'+r.ingredients.map(i=>'<li><div>'+esc(i.name)+'<small>'+esc(i.source)+' · '+esc(i.confidence)+' confidence</small></div><strong class="'+(!i.quantity||i.confidence==="low"?"unknown":"")+'">'+esc(i.quantity?[i.quantity,i.unit].filter(Boolean).join(" "):"⚠ Unknown")+'</strong></li>').join("")+'</ul>')+'</section>'+listBlock("Needs review",r.uncertainties)+

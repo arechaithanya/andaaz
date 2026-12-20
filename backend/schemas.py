@@ -27,7 +27,7 @@ class RecipeContent(BaseModel):
     segments: list[dict] = Field(default_factory=list)
     english_transcript: str = ""
     english_segments: list[dict] = Field(default_factory=list)
-    mode: Literal["demo", "local"] = "demo"
+    mode: Literal["demo", "local", "aws"] = "demo"
 
 class ProcessRequest(BaseModel):
-    mode: Literal["demo", "local"] = "demo"
+    mode: Literal["demo", "local", "aws"] = "demo"
